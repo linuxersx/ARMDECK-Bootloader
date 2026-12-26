@@ -1,0 +1,15 @@
+diff --git a/QcomModulePkg/Include/Library/Board.h b/QcomModulePkg/Include/Library/Board.h
+index 77686b372f..e0801a89b2 100644
+--- a/QcomModulePkg/Include/Library/Board.h
++++ b/QcomModulePkg/Include/Library/Board.h
+@@ -157,6 +157,10 @@ MemCardType
+ CheckRootDeviceType (VOID);
+ VOID
+ BoardHwPlatformName (CHAR8 *StrHwPlatform, UINT32 Len);
++VOID
++BoardSocMarketingName (CHAR8 *StrSocName, UINT32 Len);
++VOID
++BoardChipIdString (CHAR8 *StrChipId, UINT32 Len);
+ EFI_STATUS
+ UfsGetSetBootLun (UINT32 *UfsBootlun, BOOLEAN IsGet);
+ BOOLEAN BoardPlatformFusion (VOID);

@@ -1,0 +1,84 @@
+diff --git a/QcomModulePkg/QcomModulePkg.dsc b/QcomModulePkg/QcomModulePkg.dsc
+index 0a24a10e46..f78a0d026a 100644
+--- a/QcomModulePkg/QcomModulePkg.dsc
++++ b/QcomModulePkg/QcomModulePkg.dsc
+@@ -82,12 +82,20 @@
+       DebugLib|MdeModulePkg/Library/PeiDxeDebugLibReportStatusCode/PeiDxeDebugLibReportStatusCode.inf
+       ReportStatusCodeLib|MdeModulePkg/Library/DxeReportStatusCodeLib/DxeReportStatusCodeLib.inf
+   !endif
++  BaseMemoryLib|MdePkg/Library/BaseMemoryLib/BaseMemoryLib.inf
+   DebugPrintErrorLevelLib|MdeModulePkg/Library/DxeDebugPrintErrorLevelLib/DxeDebugPrintErrorLevelLib.inf
+   UefiDriverEntryPoint|MdePkg/Library/UefiDriverEntryPoint/UefiDriverEntryPoint.inf
+   PerformanceLib|MdeModulePkg/Library/DxePerformanceLib/DxePerformanceLib.inf
+   AvbLib|QcomModulePkg/Library/avb/AvbLib.inf
+   AesLib|QcomModulePkg/Library/aes/AesLib.inf
+   Lz4Lib|QcomModulePkg/Library/lz4/lib/Lz4Lib.inf
++!if $(ARMDECK_EMBED_USB_DXE)
++  NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
++  XhciLib|MdeModulePkg/Bus/Pci/XhciDxe/XhciLib.inf
++  UsbBusLib|MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusLib.inf
++  UsbMassStorageLib|MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageLib.inf
++  NonDiscoverablePciDeviceLib|MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceLib.inf
++!endif
+ 
+ [LibraryClasses.ARM]
+   ArmLib|ArmPkg/Library/ArmLib/ArmBaseLib.inf
+@@ -105,10 +113,13 @@
+   ExtractGuidedSectionLib|MdePkg/Library/DxeExtractGuidedSectionLib/DxeExtractGuidedSectionLib.inf
+ 
+ [BuildOptions.common]
+-  GCC:*_*_*_ARCHCC_FLAGS  = -Wno-shift-negative-value -fstack-protector-all -Wno-varargs -fno-common -Wno-misleading-indentation -Wno-unknown-warning-option
++  GCC:*_*_*_ARCHCC_FLAGS  = -Wno-shift-negative-value -fstack-protector-all -Wno-varargs -fno-common -Wno-misleading-indentation -Wno-unknown-warning-option -Wno-error
+   GCC:*_*_*_DLINK_FLAGS = -Wl,-Ttext=0x0
+   GCC:*_*_*_CC_FLAGS = -DZ_SOLO
+   GCC:*_*_*_CC_FLAGS = -DPRODUCT_NAME=\"$(BOARD_BOOTLOADER_PRODUCT_NAME)\"
++!if $(ARMDECK_EMBED_USB_DXE)
++  GCC:*_*_*_CC_FLAGS = -DARMDECK_EMBED_USB_DXE
++!endif
+ 
+   GCC:*_*_*_DLINK_FLAGS = $(CLANG_EXTRA_DLINK_FLAGS)
+   !ifdef $(TARGET_AUDIO_FRAMEWORK)
+@@ -264,6 +275,38 @@
+ ################################################################################
+ [Components.common]
+ 
++!if $(ARMDECK_EMBED_USB_DXE)
++	QcomModulePkg/Application/LinuxLoader/LinuxLoaderUsb.inf {
++		<LibraryClasses>
++			DxeServicesTableLib|MdePkg/Library/DxeServicesTableLib/DxeServicesTableLib.inf
++			UefiLib|MdePkg/Library/UefiLib/UefiLib.inf
++			UefiApplicationEntryPoint|MdePkg/Library/UefiApplicationEntryPoint/UefiApplicationEntryPoint.inf
++			CacheMaintenanceLib|ArmPkg/Library/ArmCacheMaintenanceLib/ArmCacheMaintenanceLib.inf
++			Zlib|QcomModulePkg/Library/zlib/zlib.inf
++			ArmLib|ArmPkg/Library/ArmLib/ArmBaseLib.inf
++			BaseLib|MdePkg/Library/BaseLib/BaseLib.inf
++			DevicePathLib|MdePkg/Library/UefiDevicePathLib/UefiDevicePathLib.inf
++			HobLib|MdePkg/Library/DxeHobLib/DxeHobLib.inf
++			PerformanceLib|MdeModulePkg/Library/DxePerformanceLib/DxePerformanceLib.inf
++			DebugPrintErrorLevelLib|MdePkg/Library/BaseDebugPrintErrorLevelLib/BaseDebugPrintErrorLevelLib.inf
++			FdtLib|EmbeddedPkg/Library/FdtLib/FdtLib.inf
++			LibUfdt|EmbeddedPkg/Library/LibUfdt/LibUfdt.inf
++			ArmSmcLib|ArmPkg/Library/ArmSmcLib/ArmSmcLib.inf
++			BootLib|QcomModulePkg/Library/BootLib/BootLib.inf
++			StackCanary|QcomModulePkg/Library/StackCanary/StackCanary.inf
++			FastbootLib|QcomModulePkg/Library/FastbootLib/FastbootLib.inf
++			AvbLib|QcomModulePkg/Library/avb/AvbLib.inf
++			OpenDice|QcomModulePkg/Library/OpenDice/open-dice.inf
++			AesLib|QcomModulePkg/Library/aes/AesLib.inf
++			UbsanLib|QcomModulePkg/Library/UbsanLib/UbsanLib.inf
++			Lz4Lib|QcomModulePkg/Library/lz4/lib/Lz4Lib.inf
++			NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
++			XhciLib|MdeModulePkg/Bus/Pci/XhciDxe/XhciLib.inf
++			UsbBusLib|MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusLib.inf
++			UsbMassStorageLib|MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageLib.inf
++			NonDiscoverablePciDeviceLib|MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceLib.inf
++	}
++!else
+ 	QcomModulePkg/Application/LinuxLoader/LinuxLoader.inf {
+ 		<LibraryClasses>
+ 			DxeServicesTableLib|MdePkg/Library/DxeServicesTableLib/DxeServicesTableLib.inf
+@@ -290,3 +333,4 @@
+ 			UbsanLib|QcomModulePkg/Library/UbsanLib/UbsanLib.inf
+ 			Lz4Lib|QcomModulePkg/Library/lz4/lib/Lz4Lib.inf
+ 	}
++!endif

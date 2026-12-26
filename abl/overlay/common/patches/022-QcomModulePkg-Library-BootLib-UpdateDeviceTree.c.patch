@@ -1,0 +1,36 @@
+diff --git a/QcomModulePkg/Library/BootLib/UpdateDeviceTree.c b/QcomModulePkg/Library/BootLib/UpdateDeviceTree.c
+index 975e656aaa..e77e69f6b1 100644
+--- a/QcomModulePkg/Library/BootLib/UpdateDeviceTree.c
++++ b/QcomModulePkg/Library/BootLib/UpdateDeviceTree.c
+@@ -292,6 +292,8 @@ UpdateSplashMemInfo (VOID *fdt)
+      * 2) Disable display clocks
+      * 3) Reset display TE/RST pin
+      */
++    /* ARMDECK：实测在 Linux 路径跳过 DisableDisplay 会让屏幕先花一下再黑，
++     * 反而进不去桌面；故维持原样（照常关显示电源/时钟/复位 TE/RST）。 */
+     DisableDisplay ();
+     return EFI_NOT_FOUND;
+   }
+@@ -1580,7 +1582,10 @@ OutofUpdateRankChannel:
+     DEBUG ((EFI_D_INFO, "ERROR: Cannot generate Kaslr Seed - %r\n", Status));
+   }
+ 
+-  if (RamDiskSize) {
++  /* 踩坑记录 #13：ROCKNIX 的 boot image 里 ramdisk 可能只有几字节（"假 initrd"），
++   * 直接写进 DT 会让内核拿它当 initrd、而不用自带 initramfs → 解包失败、停 LOGO。
++   * 实质为空（< 0x1000）时不写 initrd，让内核回退到自带 initramfs。 */
++  if (RamDiskSize >= 0x1000) {
+     /* Adding the initrd-start to the chosen node */
+     FdtPropUpdateFunc (fdt, offset, (CONST CHAR8 *)"linux,initrd-start",
+                        (UINT64)ramdisk, fdt_setprop_u64, ret);
+@@ -1600,6 +1605,10 @@ OutofUpdateRankChannel:
+               ret));
+       return EFI_NOT_FOUND;
+     }
++  } else {
++    DEBUG ((EFI_D_INFO,
++            "UpdateDeviceTree: ramdisk too small (%u) - skip initrd, use built-in\n",
++            RamDiskSize));
+   }
+ 
+   /* Update fstab node */

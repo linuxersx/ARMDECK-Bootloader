@@ -1,0 +1,152 @@
+diff --git a/QcomModulePkg/Library/BootLib/UpdateCmdLine.c b/QcomModulePkg/Library/BootLib/UpdateCmdLine.c
+index 4631cb5751..698cd324c0 100644
+--- a/QcomModulePkg/Library/BootLib/UpdateCmdLine.c
++++ b/QcomModulePkg/Library/BootLib/UpdateCmdLine.c
+@@ -38,6 +38,7 @@
+ 
+ 
+ #include <Library/BaseLib.h>
++#include <Library/ArmdeckLog.h>
+ #include <Library/BootLinux.h>
+ #include <Library/PartitionTableUpdate.h>
+ #include <Library/PrintLib.h>
+@@ -49,12 +50,14 @@
+ #include <Protocol/EFIChipInfoTypes.h>
+ #include <Protocol/EFIPmicPon.h>
+ #include <Protocol/Print2.h>
++#include <Protocol/GraphicsOutput.h>
+ #include <Library/EarlyUsbInit.h>
+ #include <Library/PartialGoods.h>
+ 
+ #include "AutoGen.h"
+ #include "DeviceInfo.h"
+ #include "UpdateCmdLine.h"
++#include <Library/ArmdeckLib.h>
+ #include "Recovery.h"
+ #include "LECmdLine.h"
+ #include "EarlyEthernet.h"
+@@ -86,6 +89,10 @@ STATIC CONST CHAR8 *LogLevel = " quite";
+ STATIC CONST CHAR8 *BatteryChgPause = " androidboot.mode=charger";
+ STATIC CONST CHAR8 *MdtpActiveFlag = " mdtp";
+ STATIC CONST CHAR8 *AlarmBootCmdLine = " androidboot.alarmboot=true";
++
++/* 调试附加内核参数；交付版留空（不再追加 console/loglevel 等）。 */
++STATIC CONST CHAR8 ArmdeckDbgCmdLine[] =
++  "";
+ STATIC CHAR8 SystemdSlotEnv[] = " systemd.setenv=\"SLOT_SUFFIX=_a\"";
+ STATIC CONST CHAR8 *NoPasr = " mem_offline.nopasr=1";
+ /*Silent Boot Mode */
+@@ -135,6 +142,7 @@ STATIC CHAR8 *AndroidBootAudioFW = " androidboot.audio=";
+ 
+ #define MAX_DTBO_IDX_STR 64
+ STATIC CHAR8 *AndroidBootDtboIdx = " androidboot.dtbo_idx=";
++STATIC CONST CHAR8 *AndroidBootClientId = " androidboot.client_id=0x01";
+ STATIC CHAR8 *AndroidBootDtbIdx = " androidboot.dtb_idx=";
+ 
+ STATIC CHAR8 *AndroidBootForceNormalBoot =
+@@ -676,6 +684,12 @@ GetMemoryLimit (VOID *fdt, CHAR8 *MemOffAmt)
+     goto Unsupported;
+   }
+ 
++#if ARMDECK_SKIP_MEM_OFFLINE
++  /* v174: 让内核 cmdline 与 ROCKNIX 官方 ABL 一致，不做 /mem-offline 内存裁剪。
++   * 详见 ArmdeckLog.h 里 ARMDECK_SKIP_MEM_OFFLINE 的说明。 */
++  goto Unsupported;
++#endif
++
+   Status = GetDdrSize (&DdrSize);
+   if (EFI_ERROR (Status)) {
+     DEBUG ((EFI_D_ERROR, "Error getting DDR size %r\n", Status));
+@@ -751,6 +765,18 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
+     AsciiStrCpyS (Dst, MaxCmdLineLen, Src);
+   }
+ 
++  /* Linux 镜像（boot image 头里自带 root= 或 ostree=，如 ARMADA/ROCKNIX）：只保留
++   * boot image 自己的 cmdline，**整段跳过**下面所有 Android 追加——androidboot.* /
++   * boot_devices / fstab_suffix / serialno / baseband / display0 / gpu / hw-fence /
++   * force_normal_boot / silent_boot.mode，以及 AVB 填的 VBCmdLine（verifiedbootstate /
++   * vbmeta.* / veritymode）。这些会把 dracut 系统的 root 解析带偏（卡 ostree）。
++   * ArmdeckStripAndroidCmdline() 仍作为兜底（应对头里没写 root=/ostree= 的 Linux 镜像）。 */
++  if ((Param->CmdLine != NULL) &&
++      ((AsciiStrStr (Param->CmdLine, "root=") != NULL) ||
++       (AsciiStrStr (Param->CmdLine, "ostree=") != NULL))) {
++    return EFI_SUCCESS;
++  }
++
+   if (Param->VBCmdLine != NULL) {
+     if (Param->HeaderVersion <= BOOT_HEADER_VERSION_THREE) {
+         Src = Param->VBCmdLine;
+@@ -889,10 +915,17 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
+         }
+   }
+ 
+-  if ((IsBuildAsSystemRootImage (BootParamlistPtr) &&
++  /* 若 boot image 自带的 cmdline 已定义 root=/ostree=（Linux 启动镜像，如
++   * ROCKNIX/ARMADA），就不要再追加 Android 的 skip_initramfs/root=/init=，
++   * 否则内核会用最后的 Android root=（PARTLABEL=system…）、并 skip_initramfs，
++   * 把 boot image 的 root= 覆盖掉，dracut/initramfs 就找不到 root（卡 logo）。 */
++  if (((IsBuildAsSystemRootImage (BootParamlistPtr) &&
+       !Param->MultiSlotBoot) ||
+       (Param->MultiSlotBoot &&
+-      !IsBootDevImage ())) {
++      !IsBootDevImage ())) &&
++      ((Param->CmdLine == NULL) ||
++       ((AsciiStrStr (Param->CmdLine, "root=") == NULL) &&
++        (AsciiStrStr (Param->CmdLine, "ostree=") == NULL)))) {
+ 
+        /* Skip Initramfs*/
+        if (!IsDynamicPartitionSupport () &&
+@@ -1002,6 +1035,9 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
+     }
+   }
+ 
++  /* 调试：放最后，压过 boot image 里的 quiet。 */
++  AsciiStrCatS (Dst, MaxCmdLineLen, ArmdeckDbgCmdLine);
++
+   return EFI_SUCCESS;
+ }
+ CHAR8* RemoveSpace (CHAR8* param, UINT32 ParamLen)
+@@ -1605,6 +1641,25 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
+     }
+   }
+ 
++  /* 照 ROCKNIX：GOP 水平分辨率 == 1080 时追加 " androidboot.client_id=0x01"。
++   * 厂商统一的 SM8650 镜像靠它把机型选成 KONKR Pocket FIT；缺了会落到默认
++   * Pocket S2 Pro（开机画面 + 设置里的机型都错）。值 0x01 是 ROCKNIX 里硬编码的。 */
++  {
++    EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop = NULL;
++
++    if (!EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL,
++                                         (VOID **)&Gop)) &&
++        (Gop != NULL) && (Gop->Mode != NULL) && (Gop->Mode->Info != NULL) &&
++        (Gop->Mode->Info->HorizontalResolution == 1080)) {
++      ParamLen = AsciiStrLen (AndroidBootClientId);
++      BootConfigFlag = IsAndroidBootParam (AndroidBootClientId, ParamLen,
++                                           HeaderVersion);
++      ADD_PARAM_LEN (BootConfigFlag, ParamLen, CmdLineLen, BootConfigLen);
++      AddtoBootConfigList (BootConfigFlag, AndroidBootClientId, NULL,
++                           BootConfigListHead, ParamLen, 0);
++    }
++  }
++
+   if (!IsRecoveryHasNoKernel () &&
+       !Recovery) {
+     BootForceNormalBoot = '1';
+@@ -1744,6 +1799,8 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
+   /* 1 extra byte for NULL */
+   CmdLineLen += 1;
+ 
++  CmdLineLen += sizeof (ArmdeckDbgCmdLine);
++
+   if (IsHibernationEnabled ()) {
+     CmdLineLen += GetResumeCmdLine (&ResumeCmdLine, 
+                     (CHAR16 *)SWAP_PARTITION_NAME);
+@@ -1806,6 +1863,8 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
+   if (Status != EFI_SUCCESS) {
+     return Status;
+   }
++  /* Linux/CFW 启动：删掉 Android 专用 token（androidboot.* 等），贴近 ROCKNIX。 */
++  ArmdeckStripAndroidCmdline (FinalCmdLine);
+   Status = UpdateBootConfigParams (BootConfigListHead,
+            BootConfigLen,
+            FinalBootConfig, FinalBootConfigLen);

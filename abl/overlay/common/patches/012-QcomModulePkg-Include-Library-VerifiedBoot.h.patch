@@ -1,0 +1,18 @@
+diff --git a/QcomModulePkg/Include/Library/VerifiedBoot.h b/QcomModulePkg/Include/Library/VerifiedBoot.h
+index f205c47b02..54decd6f33 100644
+--- a/QcomModulePkg/Include/Library/VerifiedBoot.h
++++ b/QcomModulePkg/Include/Library/VerifiedBoot.h
+@@ -116,6 +116,13 @@ LoadImageAndAuth (BootInfo *Info, BOOLEAN HibernationResume,
+ #endif
+                  );
+ 
++/* 从文件引导 Linux：只做 CheckImageHeader 填 BootInfo，不做 AVB 分区校验，
++ * 调用方随后自己 BootLinux()。 */
++EFI_STATUS
++LoadImageNoAuthForLinux (
++  BootInfo *Info
++  );
++
+ /**
+  *  Free resources/memory allocated by
+  *  verified boot, ImageBuffer, VBCmdLine

@@ -1,0 +1,38 @@
+diff --git a/QcomModulePkg/QcomModulePkg.fdf b/QcomModulePkg/QcomModulePkg.fdf
+index 226f6fb869..49b23ad21e 100755
+--- a/QcomModulePkg/QcomModulePkg.fdf
++++ b/QcomModulePkg/QcomModulePkg.fdf
+@@ -56,10 +56,10 @@
+ 
+ [FD.QcomModule_EFI]
+ BaseAddress   = 0x80200000|gEmbeddedTokenSpaceGuid.PcdEmbeddedFdBaseAddress  #The base address of the FLASH Device.
+-Size          = 0x0003D000|gEmbeddedTokenSpaceGuid.PcdEmbeddedFdSize         #The size in bytes of the FLASH Device
++Size          = 0x00080000|gEmbeddedTokenSpaceGuid.PcdEmbeddedFdSize         #The size in bytes of the FLASH Device
+ ErasePolarity = 1
+ BlockSize     = 0x200
+-NumBlocks     = 0x1E8
++NumBlocks     = 0x400
+ 
+ ################################################################################
+ #
+@@ -78,7 +78,7 @@ NumBlocks     = 0x1E8
+ ################################################################################
+ 
+ # 512 bytes of configuration header & 8 bytes of image header
+-0x00000000|0x0003D000
++0x00000000|0x00080000
+ gEmbeddedTokenSpaceGuid.PcdFlashFvMainBase|gEmbeddedTokenSpaceGuid.PcdFlashFvMainSize
+ FV = FVMAIN_COMPACT
+ 
+@@ -114,7 +114,11 @@ READ_LOCK_CAP      = TRUE
+ READ_LOCK_STATUS   = TRUE
+ FvNameGuid         = 046fae99-cf2e-49ed-a6a8-a1488b7e80d3
+ 
++!if $(ARMDECK_EMBED_USB_DXE)
++INF QcomModulePkg/Application/LinuxLoader/LinuxLoaderUsb.inf
++!else
+ INF QcomModulePkg/Application/LinuxLoader/LinuxLoader.inf
++!endif
+ 
+ [FV.FVMAIN_COMPACT]
+ FvAlignment        = 8

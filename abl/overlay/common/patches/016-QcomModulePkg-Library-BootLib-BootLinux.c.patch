@@ -1,0 +1,299 @@
+diff --git a/QcomModulePkg/Library/BootLib/BootLinux.c b/QcomModulePkg/Library/BootLib/BootLinux.c
+index ea7930e73c..9a0de2e76d 100644
+--- a/QcomModulePkg/Library/BootLib/BootLinux.c
++++ b/QcomModulePkg/Library/BootLib/BootLinux.c
+@@ -87,6 +87,13 @@
+ #include "libfdt.h"
+ #include "Bootconfig.h"
+ #include <ufdt_overlay.h>
++#include <Library/ArmdeckLog.h>
++#include <Library/ArmdeckLib.h>
++#include <Guid/Fdt.h>
++
++/* 由「浏览 ESP」在进引导链前置 TRUE（见 ArmdeckCfwBoot.c）：DTB 已装进
++ * gFdtTableGuid，BootLinux 直接取它，不去找 Android appended DTB。 */
++extern BOOLEAN gArmdeckUseTableDtb;
+ 
+ #ifndef DISABLE_KERNEL_PROTOCOL
+ #include <Protocol/EFIKernelInterface.h>
+@@ -330,6 +337,28 @@ UpdateBootParams (BootParamlist *BootParamlistPtr)
+                                           (DT_SIZE_2MB +
+                                           BootParamlistPtr->PageSize));
+ 
++  /* ARMDECK 诊断：无条件打印区域计算的输入与结果，确认到底算成什么、以及
++   * 当前跑的二进制是不是本构建（build 戳 = 编译期 __DATE__/__TIME__）。 */
++  ArmdeckLog ("[ABL] dbg: build='%a %a' nvL=0x%Lx nvS=0x%Lx base=0x%Lx "
++              "page=0x%x ram=0x%x ven=0x%x rec=0x%x -> kern=0x%Lx kend=0x%Lx "
++              "rd=0x%Lx dt=0x%Lx\n",
++              __DATE__, __TIME__,
++              (UINT64)KernelLoadAddr, (UINT64)KernelSizeReserved,
++              (UINT64)BootParamlistPtr->BaseMemory,
++              (UINT32)BootParamlistPtr->PageSize,
++              (UINT32)BootParamlistPtr->RamdiskSize,
++              (UINT32)BootParamlistPtr->VendorRamdiskSize,
++              (UINT32)BootParamlistPtr->RecoveryRamdiskSize,
++              (UINT64)BootParamlistPtr->KernelLoadAddr,
++              (UINT64)BootParamlistPtr->KernelEndAddr,
++              (UINT64)BootParamlistPtr->RamdiskLoadAddr,
++              (UINT64)BootParamlistPtr->DeviceTreeLoadAddr);
++
++  /* 布局完全采用官方 ROCKNIX ABL / 上游 Qualcomm 的算法（见上：区域来自
++   * KernelBaseAddr/KernelSize 两个 UEFI 变量），**不做任何 64MB 或按尺寸的兜底**。
++   * 官方反编译（0x207a4–0x20834）确认它就是这个公式，没有任何兜底。 */
++
++
+   if (BootParamlistPtr->DeviceTreeLoadAddr <=
+                       BootParamlistPtr->KernelLoadAddr) {
+     DEBUG ((EFI_D_ERROR, "Not Enough space left to load kernel image\n"));
+@@ -588,6 +617,30 @@ DTBImgCheckAndAppendDT (BootInfo *Info, BootParamlist *BootParamlistPtr)
+     return EFI_INVALID_PARAMETER;
+   }
+ 
++  /* DTB 已装进 gFdtTableGuid（见 ArmdeckCfw*）。标准流程只找 appended DTB /
++   * v2 dtb，对 RockNix 这种内嵌布局找不到就 EFI_NOT_FOUND。这里直接从配置表
++   * 取，拷到 DeviceTreeLoadAddr。 */
++  if (gArmdeckUseTableDtb) {
++    UINTN i;
++
++    for (i = 0; i < gST->NumberOfTableEntries; i++) {
++      if (CompareGuid (&gST->ConfigurationTable[i].VendorGuid,
++                       &gFdtTableGuid)) {
++        VOID *TableFdt = gST->ConfigurationTable[i].VendorTable;
++
++        if ((TableFdt != NULL) && (fdt_check_header (TableFdt) == 0)) {
++          gBS->CopyMem ((VOID *)(UINTN)BootParamlistPtr->DeviceTreeLoadAddr,
++                        TableFdt, fdt_totalsize (TableFdt));
++          ArmdeckLog ("[ABL] kernel: using gFdtTableGuid DTB (%u bytes)\n",
++                      (UINT32)fdt_totalsize (TableFdt));
++          return EFI_SUCCESS;
++        }
++      }
++    }
++    ArmdeckLog ("[ABL] kernel: no gFdtTableGuid DTB\n");
++    return EFI_NOT_FOUND;
++  }
++
+   ImageBuffer = BootParamlistPtr->ImageBuffer +
+                         BootParamlistPtr->PageSize +
+                         BootParamlistPtr->PatchedKernelHdrSize;
+@@ -932,6 +985,8 @@ GZipPkgCheck (BootParamlist *BootParamlistPtr)
+     Kptr = (Kernel64Hdr *) BootParamlistPtr->KernelLoadAddr;
+     DEBUG ((EFI_D_INFO, "Decompressing kernel image total time: %lu ms\n",
+                          GetTimerCountms () - DecompressStartTime));
++    ArmdeckLog ("[ABL] boot: kernel decompressed outlen=0x%x dtboff=0x%x\n",
++                OutLen, BootParamlistPtr->DtbOffset);
+   } else {
+     Kptr = (struct kernel64_hdr *)(BootParamlistPtr->ImageBuffer
+                          + BootParamlistPtr->PageSize);
+@@ -1241,8 +1296,18 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
+                             BootParamlistPtr->VendorRamdiskSize +
+                             BootParamlistPtr->RecoveryRamdiskSize;
+ 
+-  if (RamdiskEndAddr - RamdiskLoadAddr < TotalRamdiskSize) {
+-    DEBUG ((EFI_D_ERROR, "Error: Ramdisk size is over the limit\n"));
++  /* RamdiskEndAddr 声明时是 0，标准那句减法会下溢、越界检查形同虚设。这里用
++   * KernelEndAddr 作为 ramdisk 区上界、DeviceTreeLoadAddr 作下界做真检查，
++   * 任一不满足就直接失败返回，不再往下拷 ramdisk / 引导内核。 */
++  RamdiskEndAddr = BootParamlistPtr->KernelEndAddr;
++  if ((RamdiskLoadAddr == 0) || (RamdiskEndAddr <= RamdiskLoadAddr) ||
++      ((RamdiskEndAddr - RamdiskLoadAddr) < TotalRamdiskSize) ||
++      ((BootParamlistPtr->DeviceTreeLoadAddr != 0) &&
++       (RamdiskLoadAddr < BootParamlistPtr->DeviceTreeLoadAddr))) {
++    ArmdeckLog ("[ABL] boot: ramdisk addr invalid dst=0x%Lx end=0x%Lx "
++                "dtb=0x%Lx size=0x%x\n",
++                RamdiskLoadAddr, RamdiskEndAddr,
++                (UINT64)BootParamlistPtr->DeviceTreeLoadAddr, TotalRamdiskSize);
+     return EFI_BAD_BUFFER_SIZE;
+   }
+ 
+@@ -1278,10 +1343,24 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
+     }
+   }
+ 
++  ArmdeckLog ("[ABL] boot: ramdisk copy dst=0x%Lx src=0x%Lx off=0x%x size=0x%x\n",
++              RamdiskLoadAddr, (UINT64)(UINTN)RamdiskImageBuffer,
++              (UINT32)BootParamlistPtr->RamdiskOffset,
++              (UINT32)BootParamlistPtr->RamdiskSize);
++  ArmdeckLog ("[ABL] boot: reg kern=0x%Lx ksz=0x%x kend=0x%Lx vend=0x%Lx "
++              "img=0x%Lx dtb=0x%Lx vram=0x%x vimg=0x%Lx\n",
++              (UINT64)BootParamlistPtr->KernelLoadAddr,
++              (UINT32)BootParamlistPtr->KernelSizeActual,
++              (UINT64)BootParamlistPtr->KernelEndAddr,
++              (UINT64)(UINTN)BootParamlistPtr->VendorImageBuffer,
++              (UINT64)(UINTN)BootParamlistPtr->ImageBuffer,
++              (UINT64)(UINTN)BootParamlistPtr->DeviceTreeLoadAddr,
++              (UINT32)BootParamlistPtr->VendorRamdiskSize,
++              (UINT64)(UINTN)BootParamlistPtr->VendorImageBuffer);
+   gBS->CopyMem ((CHAR8 *)RamdiskLoadAddr,
+-                RamdiskImageBuffer+
+-                BootParamlistPtr->RamdiskOffset,
++                RamdiskImageBuffer + BootParamlistPtr->RamdiskOffset,
+                 BootParamlistPtr->RamdiskSize);
++  ArmdeckLog ("[ABL] boot: ramdisk ready\n");
+ 
+   RamdiskLoadAddr +=BootParamlistPtr->RamdiskSize;
+ 
+@@ -1351,10 +1430,14 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
+         VDtbSizePageAligned+
+         VRamdiskTablesizePageAligned);
+ 
++    ArmdeckLog ("[ABL] boot: bootconfig dst=0x%Lx src=0x%Lx size=0x%x\n",
++                RamdiskLoadAddr, (UINT64)(UINTN)BootconfigAddr,
++                (UINT32)BootParamlistPtr->VendorBootconfigSize);
+     /*Copy the static bootconfig params to mem*/
+     gBS->CopyMem ((CHAR8 *)RamdiskLoadAddr,
+         BootconfigAddr,
+         BootParamlistPtr->VendorBootconfigSize);
++    ArmdeckLog ("[ABL] boot: bootconfig static copied\n");
+ 
+     /*Copy the Dynamic bootconfig params to mem*/
+     if (BootParamlistPtr->FinalBootConfig) {
+@@ -1366,6 +1449,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
+         2, RamdiskLoadAddr,
+         BootParamlistPtr->VendorBootconfigSize);
+     }
++    ArmdeckLog ("[ABL] boot: bootconfig end=0x%Lx\n", End);
+ 
+     if (End == 0) {
+       DEBUG ((EFI_D_INFO, "Failed to load Bootconfig \n"));
+@@ -1374,10 +1458,28 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
+       TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
+     }
+   }
+-  Status = UpdateDeviceTree ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr,
+-                             BootParamlistPtr->FinalCmdLine,
+-                             (VOID *)RamdiskLoadAddrCopy, TotalRamdiskSize,
+-                             BootParamlistPtr->BootingWith32BitKernel);
++  {
++    /* 这版 ROCKNIX 的 boot image 里 ramdisk_size 只有几个字节（实际没有外部
++     * ramdisk），内核自带 initramfs。若把这几个字节的假 initrd 通过 DT 传给内核，
++     * 内核会用它、而不是自带的 initramfs → 解包失败、找不到 root、黑屏。
++     * 因此 ramdisk 实质为空时，把传给 DT 的长度置 0；UpdateDeviceTree 里是
++     * `if (RamDiskSize)` 才写 linux,initrd-start/end，于是内核回退到自带 initramfs。 */
++    UINT32 DtInitrdSize = TotalRamdiskSize;
++
++    if (BootParamlistPtr->RamdiskSize < 0x1000) {
++      DtInitrdSize = 0;
++    }
++    ArmdeckLog ("[ABL] boot: UpdateDeviceTree dtb=0x%Lx initrd=0x%Lx sz=0x%x "
++                "(raw ramdisk=0x%x -> dt=0x%x)\n",
++                (UINT64)(UINTN)BootParamlistPtr->DeviceTreeLoadAddr,
++                RamdiskLoadAddrCopy, TotalRamdiskSize,
++                (UINT32)BootParamlistPtr->RamdiskSize, DtInitrdSize);
++    Status = UpdateDeviceTree ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr,
++                               BootParamlistPtr->FinalCmdLine,
++                               (VOID *)RamdiskLoadAddrCopy, DtInitrdSize,
++                               BootParamlistPtr->BootingWith32BitKernel);
++  }
++  ArmdeckLog ("[ABL] boot: UpdateDeviceTree -> %r\n", Status);
+   if (Status != EFI_SUCCESS) {
+     DEBUG ((EFI_D_ERROR, "Device Tree update failed Status:%r\n", Status));
+     return Status;
+@@ -1597,6 +1699,7 @@ BootLinux (BootInfo *Info)
+   }
+ 
+   FlashlessBoot = Info->FlashlessBoot;
++  ArmdeckLog ("[ABL] boot: BootLinux enter\n");
+ 
+   if (IsVmEnabled ()) {
+     Status = CheckAndSetVmData (&BootParamlistPtr);
+@@ -1646,6 +1749,10 @@ BootLinux (BootInfo *Info)
+              !IsRecoveryHasNoKernel ()))? "Recovery" : "Boot"));
+     return EFI_NOT_STARTED;
+   }
++  ArmdeckLog ("[ABL] boot: got image buf=0x%Lx size=%u\n",
++              (UINT64)(UINTN)BootParamlistPtr.ImageBuffer,
++              (UINT32)BootParamlistPtr.ImageSize);
++
+   /* Find if MDTP is enabled and Active */
+ 
+   Status = CheckMDTPStatus (PartitionName, Info);
+@@ -1658,8 +1765,13 @@ BootLinux (BootInfo *Info)
+ 
+   Status = UpdateBootParamsSizeAndCmdLine (Info, &BootParamlistPtr);
+   if (Status != EFI_SUCCESS) {
++    ArmdeckLog ("[ABL] boot: params fail %r\n", Status);
+     return Status;
+   }
++  ArmdeckLog ("[ABL] boot: params ok hdr=%u ksize=%u rsize=%u\n",
++              (UINT32)Info->HeaderVersion,
++              (UINT32)BootParamlistPtr.KernelSize,
++              (UINT32)BootParamlistPtr.RamdiskSize);
+ 
+   /* When there is init_boot partition exist, use ramdisk
+    * in init_boot anyway. note that BootHasNoKernel will be
+@@ -1838,6 +1950,9 @@ BootLinux (BootInfo *Info)
+   if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
+     BootDevImage = TRUE;
+   }
++  ArmdeckLog ("[ABL] boot: root=%u vbcmd=%u cmd=\"%a\"\n",
++              (UINT32)BootDevImage, (UINT32)(Info->VBCmdLine != NULL),
++              BootParamlistPtr.CmdLine);
+ 
+   Status = DTBImgCheckAndAppendDT (Info, &BootParamlistPtr);
+   if (Status != EFI_SUCCESS) {
+@@ -1881,8 +1996,15 @@ BootLinux (BootInfo *Info)
+     DEBUG ((EFI_D_ERROR, "Error updating cmdline. Device Error %r\n", Status));
+     return Status;
+   }
++  ArmdeckLog ("[ABL] boot: final cmd=\"%a\"\n", BootParamlistPtr.FinalCmdLine);
++  ArmdeckLog ("[ABL] boot: cmdline ready\n");
++  /* 把含最终 cmdline 的日志落到 SD（ABLLOG.TXT）：此前的落盘点都在 UpdateCmdLine
++   * 之前，命令行还没生成。必须在 ExitBootServices 之前、boot services 还在时做。 */
++  ArmdeckLogDumpToSd ();
+ 
++  ArmdeckLog ("[ABL] boot: LoadAddrAndDTUpdate ...\n");
+   Status = LoadAddrAndDTUpdate (Info, &BootParamlistPtr);
++  ArmdeckLog ("[ABL] boot: LoadAddrAndDTUpdate -> %r\n", Status);
+   if (Status != EFI_SUCCESS &&
+           BoardPlatformType () != EFI_PLATFORMINFO_TYPE_RUMI) {
+        return Status;
+@@ -1905,6 +2027,7 @@ BootLinux (BootInfo *Info)
+ #ifndef DISABLE_KERNEL_PROTOCOL
+   Status = gBS->LocateProtocol (&gEfiKernelProtocolGuid, NULL,
+         (VOID **)&KernIntf);
++  ArmdeckLog ("[ABL] boot: kernel proto -> %r\n", Status);
+ 
+   if ((Status != EFI_SUCCESS) ||
+       (KernIntf == NULL)) {
+@@ -1912,6 +2035,7 @@ BootLinux (BootInfo *Info)
+            Status));
+     goto Exit;
+   }
++  ArmdeckLog ("[ABL] boot: kernel proto ver=%u\n", (UINT32)KernIntf->Version);
+ 
+   if (KernIntf->Version >= EFI_KERNEL_PROTOCOL_VERSION) {
+     ThreadNum = KernIntf->Thread->GetCurrentThread ();
+@@ -1922,7 +2046,7 @@ BootLinux (BootInfo *Info)
+   DataSize = sizeof (KernelSizeReserved);
+   Status = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
+                                NULL, &DataSize, &KernelSizeReserved);
+-
++  ArmdeckLog ("[ABL] boot: get KernelSize -> %r\n", Status);
+   if (Status != EFI_SUCCESS) {
+     DEBUG ((EFI_D_INFO, "Failed to get size of kernel region\n"));
+     return Status;
+@@ -1933,11 +2057,23 @@ BootLinux (BootInfo *Info)
+     SetLinuxBootCpu (BootCpuId);
+   }
+ 
++  ArmdeckLog ("[ABL] boot: about to shutdown boot services\n");
+   DEBUG ((EFI_D_INFO, "\nShutting Down UEFI Boot Services: %lu ms\n",
+           GetTimerCountms ()));
++  ArmdeckLog ("[ABL] boot: handing off to kernel; kernel=0x%Lx ramdisk=0x%Lx "
++              "dtb=0x%Lx rsz=0x%x "
++              "kszres=0x%Lx\n",
++              (UINT64)BootParamlistPtr.KernelLoadAddr,
++              (UINT64)BootParamlistPtr.RamdiskLoadAddr,
++              (UINT64)BootParamlistPtr.DeviceTreeLoadAddr,
++              (UINT32)RamdiskSizeActual,
++              (UINT64)KernelSizeReserved);
++  /* 注：实测交接前断开 SD/SDCC 会导致无法启动，这里不再复位 SD。
++   * （ArmdeckSdTeardown 保留备用，但不在此处调用。） */
+   /*Shut down UEFI boot services*/
+   Status = ShutdownUefiBootServices ();
+   if (EFI_ERROR (Status)) {
++    ArmdeckLog ("[ABL] boot: EBS FAILED 0x%x\n", (UINT32)Status);
+     DEBUG ((EFI_D_ERROR,
+             "ERROR: Can not shutdown UEFI boot services. Status=0x%X\n",
+             Status));

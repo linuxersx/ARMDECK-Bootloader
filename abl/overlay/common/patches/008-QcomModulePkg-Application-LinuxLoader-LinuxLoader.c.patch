@@ -1,0 +1,330 @@
+diff --git a/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c b/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
+index 9b243a53f0..34b1cebfc3 100644
+--- a/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
++++ b/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
+@@ -72,6 +72,7 @@
+ #include "BootStats.h"
+ #include "KeyPad.h"
+ #include "LinuxLoaderLib.h"
++#include <FastbootLib/FastbootCmds.h>
+ #include <FastbootLib/FastbootMain.h>
+ #include <Library/DeviceInfo.h>
+ #include <Library/DrawUI.h>
+@@ -82,6 +83,12 @@
+ #include "Library/ThreadStack.h"
+ #include <Library/HypervisorMvCalls.h>
+ #include <Library/UpdateCmdLine.h>
++#include <Library/ArmdeckSettings.h>
++#include <Library/ArmdeckLib.h>
++#include <Library/ArmdeckLog.h>
++#include <Library/BootESP.h>
++#include <Library/MenuKeysDetection.h>
++#include <Library/VerifiedBootMenu.h>
+ #include <Protocol/EFICardInfo.h>
+ 
+ #define MAX_APP_STR_LEN 64
+@@ -144,6 +151,7 @@ GetRebootReason (UINT32 *ResetReason)
+   }
+ 
+   RstReasonIf->GetResetReason (RstReasonIf, ResetReason, NULL, NULL);
++  ArmdeckLog ("[ABL] boot: reset reason=%u\n", *ResetReason);
+   if (RstReasonIf->Revision >= EFI_RESETREASON_PROTOCOL_REVISION)
+     RstReasonIf->ClearResetReason (RstReasonIf);
+   return Status;
+@@ -248,6 +256,37 @@ UINT32 GetBootDeviceType ()
+ 
+  **/
+ 
++/* 引导失败的统一处理：面板提示 → 清 unbootable → 跳回主菜单（不进 fastboot）。 */
++STATIC VOID
++ArmdeckBootFailPrompt (
++  IN CONST CHAR8  *Text
++  )
++{
++  MENU_MSG_INFO Msg;
++  CHAR8         Buf[MAX_MSG_SIZE];
++  UINT32        Height = 0;
++
++  AsciiStrCpyS (Buf, sizeof (Buf), Text);
++  gST->ConOut->ClearScreen (gST->ConOut);
++  DrawMenuInit ();
++  SetMenuMsgInfo (&Msg, Buf, COMMON_FACTOR, BGR_YELLOW, BGR_BLACK, COMMON, 0,
++                  NOACTION);
++  (VOID)DrawMenu (&Msg, &Height);
++  gBS->Stall (3 * 1000 * 1000);
++}
++
++/* 引导失败 → 提示 + 清 unbootable + 回主菜单（MenuRequested/Alt/Auto 在函数内）。 */
++#define ARMDECK_BOOT_FAIL_TO_MENU(txt)                                 \
++  do {                                                                 \
++    ArmdeckBootFailPrompt (txt);                                       \
++    (VOID)ClearUnbootable ();                                          \
++    ArmdeckMenuSetOneShotBootSource (ARMDECK_BOOT_SOURCE_ANDROID);      \
++    MenuRequested = TRUE;                                              \
++    AltBootRequested = FALSE;                                          \
++    AutoBootRequested = FALSE;                                         \
++    goto boot_menu;                                                    \
++  } while (0)
++
+ EFI_STATUS EFIAPI  __attribute__ ( (no_sanitize ("safe-stack")))
+ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+ {
+@@ -264,6 +303,17 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+   /* set ROT, BootState and VBH only once per boot*/
+   BOOLEAN SetRotAndBootStateAndVBH = FALSE;
+   BOOLEAN FDRDetected = FALSE;
++  /* v50: TRUE when the user held volume-down at power-on to ask for the menu. */
++  BOOLEAN MenuRequested = FALSE;
++  BOOLEAN MenuUsbService = FALSE;
++  /* v58: TRUE while the menu owns the fastboot USB stack. Fastboot stays
++   * reachable from the ABL menu so a host can flash without rebooting. */
++  /* v166: TRUE when the user held volume-up at power-on and the settings page
++   * mapped that key to a boot source. Skips the menu and boots it directly. */
++  BOOLEAN AltBootRequested = FALSE;
++  /* v166: TRUE when the settings page mapped "自动启动" to a boot source and no
++   * key was held. Skips the menu and boots that source directly. */
++  BOOLEAN AutoBootRequested = FALSE;
+ 
+   DEBUG ((EFI_D_INFO, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
+   DEBUG ((EFI_D_VERBOSE, "LinuxLoader Load Address to debug ABL: 0x%llx\n",
+@@ -271,6 +321,12 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+   DEBUG ((EFI_D_VERBOSE, "LinuxLoaderEntry Address: 0x%llx\n",
+          (UINTN)LinuxLoaderEntry));
+ 
++  /* v51: prove the entry point ran even if everything after it dies silently.
++   * Printed to the panel unconditionally, so a black/logo-only screen now
++   * means the ABL never got this far. */
++  ArmdeckLogEnsureInit ();
++  ArmdeckLog ("[ABL] LinuxLoaderEntry b59\n");
++
+   BootStatsSetInitTimeStamp ();
+ 
+   Status = InitThreadUnsafeStack ();
+@@ -320,10 +376,30 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+ 
+   Status = GetKeyPress (&KeyPressed);
+   if (Status == EFI_SUCCESS) {
++    /* v299: 从 misc 读回菜单设置 —— UEFI 变量要等 ExitBootServices 才落盘，
++     * 重启读不到刚写的值，只有 misc 里的副本可靠。必须在下面用到"长按音量加"
++     * 之前、且 UFS 就绪之后完成。 */
++    ArmdeckMenuLoadPersistedSettings ();
++
++    /* v50: volume-down asks for the boot menu instead of going straight to
++     * fastboot. Without it the device boots Android on its own, like the
++     * stock firmware; the menu (and fastboot/recovery/EDL from it) is only
++     * reachable by holding volume-down through power-on. "reboot fastboot"
++     * still works because GetRebootReason() sets BootIntoFastboot below. */
+     if (KeyPressed == SCAN_DOWN)
+-      BootIntoFastboot = TRUE;
+-    if (KeyPressed == SCAN_UP)
+-      BootIntoRecovery = TRUE;
++      MenuRequested = TRUE;
++    if (KeyPressed == SCAN_UP) {
++      /* v166: 设置页的"长按音量加"配置了来源时，音量加不再进 Recovery，而是直接
++       * 启动那个来源（不显示菜单）；没有配置时保持原行为。 */
++      ARMDECK_BOOT_SOURCE AltSource = ArmdeckMenuGetHoldVolUpSource ();
++
++      if (AltSource != ARMDECK_BOOT_SOURCE_MAX) {
++        ArmdeckMenuSetOneShotBootSource (AltSource);
++        AltBootRequested = TRUE;
++      } else {
++        BootIntoRecovery = TRUE;
++      }
++    }
+     if (KeyPressed == SCAN_ESC)
+       RebootDevice (EMERGENCY_DLOAD);
+   } else if (Status == EFI_DEVICE_ERROR) {
+@@ -342,6 +418,9 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+ 
+   switch (BootReason) {
+   case FASTBOOT_MODE:
++    /* 保留 fastboot 入口（adb reboot bootloader / reboot fastboot）。之前误把
++     * 它当成残留 reset reason 忽略，结果进不了 fastboot；实测正常启动时
++     * reset reason 就是 0（NORMAL），不会误触发，所以按 overlay 原版恢复。 */
+     BootIntoFastboot = TRUE;
+     break;
+   case RECOVERY_MODE:
+@@ -427,6 +506,22 @@ flashless_boot:
+   DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
+                                           BootIntoFastboot, BootIntoRecovery));
+   DEBUG ((EFI_D_INFO, "SilentBoot Mode:%u\n", SilentBootMode));
++
++  /* 早期参数：一次把本 boot 的输入条件打全，和 ROCKNIX 那种逐行 boot log 对齐，
++   * 但用我们自己的字段名。 */
++  {
++    UINT64  DdrBytes = 0;
++
++    (VOID)GetDdrSize (&DdrBytes);
++    ArmdeckLog ("[ABL] param: ddr=0x%Lx keypress=%u bootreason=%u\n",
++                DdrBytes, (UINT32)KeyPressed, (UINT32)BootReason);
++  }
++  ArmdeckLog ("[ABL] param: fastboot=%u recovery=%u alarm=%u\n",
++              (UINT32)BootIntoFastboot, (UINT32)BootIntoRecovery,
++              (UINT32)BootReasonAlarm);
++  ArmdeckLog ("[ABL] param: silent=%u flashless=%u multislot=%u\n",
++              (UINT32)SilentBootMode, (UINT32)FlashlessBoot,
++              (UINT32)MultiSlotBoot);
+   if (!GetVmData ()) {
+     DEBUG ((EFI_D_ERROR, "VM Hyp calls not present\n"));
+   }
+@@ -435,6 +530,7 @@ flashless_boot:
+       goto fastboot;
+   }
+   else {
++  boot_menu: ;
+     BootInfo Info = {0};
+     Info.MultiSlotBoot = MultiSlotBoot;
+     Info.BootIntoRecovery = BootIntoRecovery;
+@@ -444,20 +540,150 @@ flashless_boot:
+   #if HIBERNATION_SUPPORT_NO_AES
+     BootIntoHibernationImage (&Info, &SetRotAndBootStateAndVBH);
+   #endif
++
++    /* b378: ESP 启动失败会置一次性"下次开机进菜单"标记，这里消费掉并强制进
++     * 菜单（不按键也能进），避免失败重启后又直接进 Android。 */
++    /* b378(consume force-menu) not ported to this tree. */
++
++    /* v50: only show the menu when volume-down was held at power-on. The rest
++     * of the time the device goes straight to Android, which is what the stock
++     * firmware does; the menu never continues on its own, so waiting in it
++     * would look like a hung boot. */
++    /* v166: 设置页的"自动启动"配置了来源时，不按任何键就直接走那个来源并跳过
++     * 菜单。显式的 reboot 请求（fastboot/recovery/EDL）和闹钟启动优先，不被
++     * 覆盖；音量加/音量下已经表态时也不再干预。 */
++    if (!MenuRequested && !AltBootRequested && !BootIntoRecovery &&
++        !BootReasonAlarm && BootReason == NORMAL_MODE) {
++      ARMDECK_BOOT_SOURCE AutoSource;
++
++    ArmdeckMenuLoadPersistedSettings ();
++
++    /* b375: 这里 UFS 已就绪、菜单还没画 —— 顺便恢复「启动 ESP」的选定（读 misc，
++     * 幂等）。之后主菜单绘制只用内存状态，不再碰 UFS，所以既能显示真实路径又
++     * 不会卡菜单（b371 就是在菜单每帧绘制时才读 misc 才卡的）。 */
++    BootEspRestoreSelection ();
++      AutoSource = ArmdeckMenuGetAutoBootSource ();
++
++      ArmdeckLog ("[ABL] cfg: auto source=%u\n", (UINT32)AutoSource);
++      if (AutoSource != ARMDECK_BOOT_SOURCE_MAX) {
++        ArmdeckMenuSetOneShotBootSource (AutoSource);
++        AutoBootRequested = TRUE;
++        ArmdeckLog ("[ABL] cfg: one-shot -> %u\n",
++                    (UINT32)ArmdeckMenuGetBootSource ());
++      } else {
++        /* v304: "自动启动：ABL" —— 不自动引导，停在这个菜单里等用户按键。 */
++        ArmdeckLog ("[ABL] cfg: auto = ABL menu\n");
++        MenuRequested = TRUE;
++      }
++    }
++
++    if (MenuRequested || AltBootRequested || AutoBootRequested) {
++      if (MenuRequested) {
++        /* b381: 进主菜单前再恢复一次「启动 ESP」的选定 —— 主菜单要画它的路径
++         * 标签。此时 UFS 已就绪（上面 LoadPersistedSettings 已成功读过 misc），
++         * 之前那次（按键刚判完）可能因 misc 分区还没枚举出来而失败。 */
++        BootEspRestoreSelection ();
++        DisplayVerifiedBootMainMenu ();
++
++        /* v58: bring up the fastboot USB stack alongside the menu, so the host
++         * can still run "fastboot devices"/"fastboot flash" while the device
++         * sits in the ABL menu. WaitForExitKeysDetection() services it; both the
++         * key timer and the USB stack run off the same event loop, so the menu
++         * stays responsive. */
++        /* b202：恢复菜单 fastboot 起/停（与 b127 一致）。 */
++        MenuUsbService = (FastbootUsbDeviceStart () == EFI_SUCCESS);
++        if (MenuUsbService) {
++          StoreRootDeviceType ();
++        }
++
++        WaitForExitKeysDetection ();
++
++        if (MenuUsbService) {
++          /* b204：只 FreeBuffers，不调 FastbootCmdsUnInit()（它会
++           * UsbDeviceProtocol->Stop()，踩坑 #8 → 撤销内核要的 USB 状态）。 */
++          FastbootUsbDeviceStop ();
++        }
++
++        /* 菜单返回后不再立刻关旋转 —— 让后面的 [ABL] 文字日志（boot 源、
++         * ESP 尝试等）继续按旋转后的方向输出。真正要加载系统镜像/交接内核时
++         * 才关（见下面 LoadImageAndAuth 前）。ESP 链式加载自己会在跳 GRUB 前
++         * 关（ArmdeckEspBrowse.c）。 */
++
++        ArmdeckLogMark (ARMDECK_STEP_MENU_RETURNED, 0);
++      }
++
++      switch (ArmdeckMenuGetBootSource ()) {
++      case ARMDECK_BOOT_SOURCE_ESP:
++        ArmdeckLog ("[ABL] boot: EFI chainload path\n");
++        ArmdeckLogMark (ARMDECK_STEP_ESP_ATTEMPT, 0);
++        Status = BootESP ();
++        /* v306: 从 GRUB 切回 Android 的接口。
++         *
++         * GRUB 是这里用 StartImage() 起来的，所以它主动退出（GRUB 里的 `exit`
++         * 命令会调 Exit(image_handle, EFI_SUCCESS)）时，控制权就回到这里，
++         * BootESP() 返回 EFI_SUCCESS。那就继续往下走 Android 引导 ——
++         * 不需要任何持久化标志，GRUB 只要 `exit` 即可。
++         *
++         * 真失败（找不到 ESP 镜像、StartImage 报错）在 BootESP 内部已经打印提示、
++         * 等按键并 RebootDevice，不会带错误码返回；这里仍然保留 fastboot 兜底。 */
++        if (Status == EFI_SUCCESS) {
++          ArmdeckLog ("[ABL] boot: ESP app exited on its own, "
++                      "continuing to Android\n");
++          break;
++        }
++        ArmdeckLog ("[ABL] boot: EFI chainload failed %r, back to menu\n",
++                    Status);
++        ARMDECK_BOOT_FAIL_TO_MENU (ArmdeckMenuLangIsEnglish ()
++            ? "Failed to start ESP app. Back to menu."
++            : "启动 ESP 失败，返回主菜单");
++      default:
++        ArmdeckLog ("[ABL] boot: system (Android) path\n");
++        break;
++      }
++    }
++
++    ArmdeckLogMark (ARMDECK_STEP_LOADIMG_ENTER, 0);
++    /* v305: "日志写到SD卡"开着时，把目前为止的整段引导日志写进卡上的
++     * ABLLOG.TXT（这是进 Android 前的最后一份快照）。默认关闭，函数自己
++     * 会先检查开关，关着就直接返回。 */
++    /* ROCKNIX calls this as LoadImageAndAuth(&Info, FALSE, 0, NULL). The BCC
++     * parameter is an output only reachable through PopulateBccParams() when
++     * Info->HasPvmFw is set, and that requires the PVMFW_BCC build define this
++     * image does not have, so NULL is what ROCKNIX passes and what the rest of
++     * the hand-off here already behaves like. */
++    ArmdeckLog ("[ABL] sys: LoadImageAndAuth ...\n");
++    /* 加载系统镜像 / 交接内核要真实面板几何，这里才把旋转关掉；上面的日志
++     * 之前都保持旋转方向输出。失败回菜单时菜单会重新挂上旋转。 */
++    GopRotateDisable ();
+     Status = LoadImageAndAuth (&Info, FALSE, SetRotAndBootStateAndVBH
+   #ifndef USE_DUMMY_BCC
+-                               , &BccParamsRecvdFromAVB
++                               , NULL
+   #endif
+                               );
+     if (Status != EFI_SUCCESS) {
++      ArmdeckLog ("[ABL] sys: LoadImageAndAuth failed %r, back to menu\n",
++                  Status);
++      ArmdeckLogMark (ARMDECK_STEP_LOADIMG_FAIL, (UINT64)Status);
+       DEBUG ((EFI_D_ERROR, "LoadImageAndAuth failed: %r\n", Status));
+-      goto fastboot;
++      ARMDECK_BOOT_FAIL_TO_MENU (ArmdeckMenuLangIsEnglish ()
++          ? "System image failed to load/verify. Back to menu."
++          : "系统镜像加载/校验失败，返回主菜单");
+     }
++    ArmdeckLog ("[ABL] sys: image ready, handing off to kernel\n");
++    ArmdeckLogMark (ARMDECK_STEP_LOADIMG_OK, 0);
+ 
++    ArmdeckLogMark (ARMDECK_STEP_BOOTLINUX_ENTER, 0);
+     BootLinux (&Info);
++    /* BootLinux does not return on success. Reaching here means the hand-off
++     * failed; record it so the next boot can show where it stopped. */
++    ArmdeckLog ("[ABL] BootLinux returned unexpectedly, back to menu\n");
++    ARMDECK_BOOT_FAIL_TO_MENU (ArmdeckMenuLangIsEnglish ()
++        ? "Kernel handoff failed. Back to menu."
++        : "内核交接失败，返回主菜单");
+   }
+ 
+ fastboot:
++  ArmdeckLogMark (ARMDECK_STEP_FASTBOOT, 0);
+ #ifdef AUTO_VIRT_ABL
+   DEBUG ((EFI_D_INFO, "Rebooting the device.\n"));
+   RebootDevice (NORMAL_MODE);

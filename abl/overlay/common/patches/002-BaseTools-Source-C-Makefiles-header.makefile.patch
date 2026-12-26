@@ -1,0 +1,17 @@
+diff --git a/BaseTools/Source/C/Makefiles/header.makefile b/BaseTools/Source/C/Makefiles/header.makefile
+index 40604b3794..e90147840b 100644
+--- a/BaseTools/Source/C/Makefiles/header.makefile
++++ b/BaseTools/Source/C/Makefiles/header.makefile
+@@ -78,6 +78,12 @@ BUILD_CFLAGS = -MD -fshort-wchar -fno-strict-aliasing -fwrapv \
+ -Wno-unused-result -nostdlib -g
+ ifeq ($(BUILD_NATIVE_AARCH64), true)
+ BUILD_CFLAGS += -Wno-error="vla-parameter"
++BUILD_CFLAGS += -std=gnu17
++BUILD_CFLAGS += -Wno-error
++BUILD_CFLAGS += -Wno-error=implicit-function-declaration
++BUILD_CFLAGS += -Wno-error=implicit-int
++BUILD_CFLAGS += -Wno-error=int-conversion
++BUILD_CFLAGS += -Wno-error=incompatible-pointer-types
+ endif
+ endif
+ BUILD_LFLAGS =

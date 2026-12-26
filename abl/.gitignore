@@ -1,0 +1,12 @@
+.DS_Store
+**/.DS_Store
+*.log
+*.pyc
+__pycache__/
+*.md
+/docs/
+/out/
+/edk2-abl/Build/
+edk2-abl/.armdeck_src_hash
+edk2-abl/abl_qtestsign.elf
+edk2-abl/build_modulepkg.log

@@ -1,0 +1,112 @@
+diff --git a/QcomModulePkg/Library/DebugLib/DebugLib.c b/QcomModulePkg/Library/DebugLib/DebugLib.c
+index 42223ea96c..fa83ae714c 100644
+--- a/QcomModulePkg/Library/DebugLib/DebugLib.c
++++ b/QcomModulePkg/Library/DebugLib/DebugLib.c
+@@ -16,6 +16,7 @@
+ #include <Library/SerialPortLib.h>
+ #include <Library/DebugPrintErrorLevelLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
++#include <Library/ArmdeckDebugRing.h>
+ #include <Protocol/SerialIo.h>
+ 
+ //
+@@ -37,6 +38,17 @@ STATIC EFI_SERIAL_IO_PROTOCOL *SerialIo;
+ //
+ VA_LIST     mVaListNull;
+ 
++/*
++ * v187: in-RAM copy of every enabled DEBUG() line, so the full boot log (not
++ * just the ArmdeckLog() panel lines) can be mirrored to the microSD card
++ * before the kernel hand-off. Zero-initialised BSS, so it costs almost no
++ * space once the FV is compressed.
++ */
++#define ARMDECK_DEBUG_RING_MAX  32768
++STATIC CHAR8   mDebugRing[ARMDECK_DEBUG_RING_MAX];
++STATIC UINTN   mDebugRingLen  = 0;
++STATIC BOOLEAN mDebugRingFull = FALSE;
++
+ RETURN_STATUS
+ EFIAPI
+ SerialPortInitialize ()
+@@ -159,10 +171,30 @@ DebugPrintMarker (
+     AsciiBSPrint (Buffer, sizeof (Buffer), Format, BaseListMarker);
+   }
+ 
++  //
++  // v187: keep the line in RAM as well, so ArmdeckLogDumpToSd() can mirror the
++  // whole DEBUG stream to the microSD card. Best effort: once the buffer is
++  // full, stop recording and remember that.
++  //
++  if (!mDebugRingFull) {
++    UINTN Len = AsciiStrLen (Buffer);
++
++    if (mDebugRingLen + Len + 1 <= ARMDECK_DEBUG_RING_MAX) {
++      CopyMem (mDebugRing + mDebugRingLen, Buffer, Len);
++      mDebugRingLen += Len;
++      mDebugRing[mDebugRingLen] = '\0';
++    } else {
++      mDebugRingFull = TRUE;
++    }
++  }
++
+   //
+   // Send the print string to a Serial Port
++  // v381: 「调试日志」开关也压掉控制台输出；ERROR 保留（ring 采集在上面已完成）。
+   //
+-  SerialPortWrite ((UINT8 *)Buffer, AsciiStrLen (Buffer));
++  if (ArmdeckDebugOutputEnabled () || ((ErrorLevel & DEBUG_ERROR) != 0)) {
++    SerialPortWrite ((UINT8 *)Buffer, AsciiStrLen (Buffer));
++  }
+ }
+ 
+ 
+@@ -426,3 +458,49 @@ DebugPrintLevelEnabled (
+                     PcdGet32 (PcdFixedDebugPrintErrorLevel)) != 0);
+ }
+ 
++/*
++ * v187: accessors for the in-RAM DEBUG() copy. See ArmdeckDebugRing.h.
++ */
++CONST CHAR8 *
++ArmdeckDebugRingBuffer (
++  VOID
++  )
++{
++  return mDebugRing;
++}
++
++UINTN
++ArmdeckDebugRingLength (
++  VOID
++  )
++{
++  return mDebugRingLen;
++}
++
++BOOLEAN
++ArmdeckDebugRingFull (
++  VOID
++  )
++{
++  return mDebugRingFull;
++}
++
++/* v381: 「调试日志」开关也压掉 DEBUG() 的控制台输出（ERROR 保留）。 */
++STATIC BOOLEAN mDebugOutputEnabled = TRUE;
++
++VOID
++ArmdeckDebugOutputSetEnabled (
++  IN BOOLEAN Enabled
++  )
++{
++  mDebugOutputEnabled = Enabled;
++}
++
++BOOLEAN
++ArmdeckDebugOutputEnabled (
++  VOID
++  )
++{
++  return mDebugOutputEnabled;
++}
++

@@ -1,0 +1,465 @@
+diff --git a/QcomModulePkg/Library/BootLib/MenuKeysDetection.c b/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
+index 4684c88d90..cbea8a8685 100644
+--- a/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
++++ b/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
+@@ -78,7 +78,16 @@
+ #include <Library/UnlockMenu.h>
+ #include <Library/BootLinux.h>
+ #include <Library/VerifiedBootMenu.h>
++#include <Library/ArmdeckInfo.h>
++#include <Library/ArmdeckSettings.h>
++#include <Library/ArmdeckEspBrowse.h>
++#include <Library/ArmdeckUsbHost.h>
++#include <Library/ArmdeckSd.h>
++#include <Library/ArmdeckModel.h>
++#include <Library/ArmdeckUninstall.h>
++#include <Library/BootESP.h>
+ #include <Library/Board.h>
++#include <FastbootLib/FastbootMain.h>
+ #include <Uefi.h>
+ 
+ #include <Protocol/EFIVerifiedBoot.h>
+@@ -86,6 +95,14 @@
+ STATIC UINT64 StartTimer;
+ STATIC EFI_EVENT CallbackKeyDetection;
+ 
++/* 「回主菜单」类动作（CONTINUE / 启动 ESP）是在按键定时器事件的通知函数
++ * （MenuKeysHandler，TPL_CALLBACK，其上层栈帧就是 EDK2 的事件分发器）里发出的。
++ * 在那里直接 gBS->CloseEvent() 掉"正在被派发的这个定时器事件"会破坏事件/定时器
++ * 记账（见 docs/b138黑屏根因分析.md 与 VerifiedBootMenuRedrawMenu 的说明）。
++ * 所以通知里只置这个请求标记，真正的销毁留给 WaitForExitKeysDetection()
++ * （已经回到 TPL_APPLICATION 的普通调用上下文）。 */
++STATIC BOOLEAN KeyDetectExitRequested;
++
+ typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
+ 
+ /* Device's action when the volume or power key is pressed
+@@ -130,9 +147,18 @@ VOID WaitForExitKeysDetection (VOID)
+     /* Waiting for exit menu keys detection if there is no any usr action
+     * otherwise it will do the action base on the keys detection event
+     */
+-    while (CallbackKeyDetection) {
++    while (CallbackKeyDetection && !KeyDetectExitRequested) {
++      /* 菜单期间持续服务 fastboot USB 栈。 */
++      HandleUsbEvents ();
+       MicroSecondDelay (10000);
+     }
++
++    /* 退出请求是在定时器事件通知里置的；这里已经回到应用上下文，才真正把
++     * 事件销毁（不在通知函数里 CloseEvent）。 */
++    if (KeyDetectExitRequested) {
++      KeyDetectExitRequested = FALSE;
++      ExitMenuKeysDetection ();
++    }
+   }
+ }
+ 
+@@ -168,9 +194,13 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
+   case FASTBOOT:
+     RebootDevice (FASTBOOT_MODE);
+     break;
++  case BOOT_EDL:
++    /* 重启到 EDL（高通紧急下载模式 9008，刷机用） */
++    RebootDevice (EMERGENCY_DLOAD);
++    break;
+   case CONTINUE:
+     /* Continue boot, no need to detect the keys'status */
+-    ExitMenuKeysDetection ();
++    KeyDetectExitRequested = TRUE;
+     break;
+   case BACK:
+     VerifiedBootMenuShowScreen (MsgInfo, MsgInfo->LastMenuType);
+@@ -202,6 +232,118 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
+     DEBUG ((EFI_D_WARN,
+           "Reset unbootable slots failed enter fastboot mode\n"));
+     break;
++  case ARMDECK_SETTINGS:
++    /* 主菜单「设置」：显示设置页。 */
++    ArmdeckMenuShowSettingsScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_TOGGLE_DEBUGLOG:
++    ArmdeckMenuCycleDebugLog ();
++    ArmdeckMenuShowSettingsScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_TOGGLE_AUTOBOOT:
++    ArmdeckMenuCycleAutoBoot ();
++    ArmdeckMenuShowSettingsScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_TOGGLE_HOLDVOLUP:
++    ArmdeckMenuCycleHoldVolUp ();
++    ArmdeckMenuShowSettingsScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_TOGGLE_SLOT:
++    ArmdeckMenuToggleActiveSlot ();
++    ArmdeckMenuShowSettingsScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_TOGGLE_SDLOG:
++    ArmdeckMenuCycleSdLog ();
++    ArmdeckMenuShowSettingsScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_TOGGLE_LANG:
++    /* 主菜单「切换语言」：切换并持久化（NV + misc）后重绘主菜单。 */
++    ArmdeckMenuCycleLanguage ();
++    VerifiedBootMenuRedrawMenu (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_INFO:
++    /* 主菜单「系统信息」：显示系统信息页。 */
++    ArmdeckInfoShowScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_ESP_BOOT:
++    /* 「启动 ESP」：启动用户先前在 ESP 浏览器里选定的镜像；没有选定过时
++     * BootESP() 仍会按默认路径 \EFI\BOOT\BOOTAA64.EFI 搜索。 */
++    ArmdeckMenuSetOneShotBootSource (ARMDECK_BOOT_SOURCE_ESP);
++    if (MsgInfo->LastMenuType == DISPLAY_MENU_FASTBOOT) {
++      RebootDevice (NORMAL_MODE);
++      break;
++    }
++    /* 只请求退出：真正的按键事件销毁放到 WaitForExitKeysDetection()
++     * （应用上下文）里做，避免在自己的定时器通知里 CloseEvent 自己。 */
++    KeyDetectExitRequested = TRUE;
++    break;
++  case ARMDECK_ESP_BROWSE:
++    /* 「浏览 ESP」：打开自研 ESP 浏览器（列卷 / 下钻目录 / 选 .EFI 或内核）。
++     * 选内核 → 置 CFW 引导请求；选 .EFI → 链式加载。（参考 SM8550 armdeck
++     * overlay 的 patches/022。） */
++    ArmdeckMenuShowEspFileScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_UNINSTALL:
++    /* 「卸载内部储存Linux」：先进分区列表页，确认看清楚了再继续。 */
++    ArmdeckMenuShowUninstallListScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_UNINSTALL_GO:
++    /* 列表页「继续卸载」→ 二次确认页。 */
++    ArmdeckMenuShowUninstallScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_UNINSTALL_CONFIRM:
++    /* 二次确认：删 userdata 之后的分区 + 扩展 userdata + 重启（不可逆）。 */
++    ArmdeckUninstallCfw ();
++    break;
++  case ARMDECK_MODEL_SELECT:
++    /* 「选择机型(ROCKNIX兼容)」：扫描 \boot\grub\*.dtb 并列出 model。 */
++    ArmdeckModelShowScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_MODEL_PICK:
++    /* 机型列表里选中当前行（存 NV）。 */
++    ArmdeckModelPickAction (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_ESP_DIR:
++  case ARMDECK_ESP_UP:
++  case ARMDECK_ESP_FILE:
++  case ARMDECK_ESP_VOLSEL:
++    /* 浏览器自己负责选卷、下钻目录、向上返回、回卷列表、启动选中镜像，并按需
++     * 重绘页面。这段运行在 MenuKeysHandler 内部，所以只重绘页面，绝不重绘按键
++     * 事件。 */
++    ArmdeckMenuEspAction (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_BACK:
++    /* 从子页返回主菜单（只重绘，不重建按键事件）。 */
++    ArmdeckSdSetBlockIo (NULL);
++    VerifiedBootMenuRedrawMenu (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_RESET_DEFAULTS:
++    /* 设置页「还原ABL为默认状态」：先显示二次确认页，避免误触。 */
++    ArmdeckMenuShowResetScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
++  case ARMDECK_RESET_CONFIRM:
++    /* 二次确认：清 misc + 删 ABL NV + 内存态复位，然后回设置页。
++     * （取消项用现有的 ARMDECK_SETTINGS 动作，回设置页。） */
++    ArmdeckMenuResetToDefaults ();
++    ArmdeckMenuShowSettingsScreen (MsgInfo);
++    StartTimer = GetTimerCountms ();
++    break;
+   }
+ }
+ 
+@@ -211,13 +353,33 @@ UpdateBackground (OPTION_MENU_INFO *MenuInfo,
+                   UINT32 CurentIndex)
+ {
+   EFI_STATUS Status, Status0;
+-  UINT32 LastOption = MenuInfo->Info.OptionItems[LastIndex];
+-  UINT32 CurrentOption = MenuInfo->Info.OptionItems[CurentIndex];
++  UINT32 LastOption;
++  UINT32 CurrentOption;
++
++  /* 防御：下标/计数若被污染越界，绝不越界读 OptionItems[]。 */
++  if (MenuInfo->Info.OptionNum == 0) {
++    return;
++  }
++  if (LastIndex >= MenuInfo->Info.OptionNum) {
++    LastIndex = 0;
++  }
++  if (CurentIndex >= MenuInfo->Info.OptionNum) {
++    CurentIndex = 0;
++  }
++  LastOption = MenuInfo->Info.OptionItems[LastIndex];
++  CurrentOption = MenuInfo->Info.OptionItems[CurentIndex];
+ 
+   Status =
+       UpdateMsgBackground (&MenuInfo->Info.MsgInfo[CurrentOption], BGR_BLUE);
+-  Status0 = UpdateMsgBackground (&MenuInfo->Info.MsgInfo[LastOption],
+-                                 MenuInfo->Info.MsgInfo[LastOption].BgColor);
++  if (CurrentOption == LastOption) {
++    /* 只有一个可选项的页面（如「系统信息」仅有一个「> 返回」）里，
++     * 音量键算出的 Last == Current：此时只画高亮，避免刚画上的
++     * 高亮立刻被旧背景色盖掉。 */
++    Status0 = EFI_SUCCESS;
++  } else {
++    Status0 = UpdateMsgBackground (&MenuInfo->Info.MsgInfo[LastOption],
++                                   MenuInfo->Info.MsgInfo[LastOption].BgColor);
++  }
+   if (Status != EFI_SUCCESS || Status0 != EFI_SUCCESS) {
+     DEBUG ((EFI_D_ERROR, "Failed to update option item's background\n"));
+     return;
+@@ -231,6 +393,14 @@ MenuVolumeUpFunc (OPTION_MENU_INFO *MenuInfo)
+   EFI_STATUS Status;
+   UINT32 OptionItem = 0;
+ 
++  if (MenuInfo->Info.MenuType == DISPLAY_MENU_ARMDECK_MODEL) {
++    ArmdeckModelScroll (MenuInfo, -1);
++    return;
++  }
++  if (MenuInfo->Info.OptionNum == 0) {
++    return;
++  }
++
+   UINT32 LastIndex = MenuInfo->Info.OptionIndex;
+   UINT32 CurentIndex = LastIndex - 1;
+ 
+@@ -260,6 +430,14 @@ MenuVolumeDownFunc (OPTION_MENU_INFO *MenuInfo)
+   EFI_STATUS Status;
+   UINT32 OptionItem = 0;
+ 
++  if (MenuInfo->Info.MenuType == DISPLAY_MENU_ARMDECK_MODEL) {
++    ArmdeckModelScroll (MenuInfo, 1);
++    return;
++  }
++  if (MenuInfo->Info.OptionNum == 0) {
++    return;
++  }
++
+   UINT32 LastIndex = MenuInfo->Info.OptionIndex;
+   UINT32 CurentIndex = LastIndex + 1;
+ 
+@@ -314,8 +492,14 @@ PowerKeyFunc (OPTION_MENU_INFO *MenuInfo)
+   case DISPLAY_MENU_LOCK:
+   case DISPLAY_MENU_LOCK_CRITICAL:
+   case DISPLAY_MENU_FASTBOOT:
+-    if (OptionIndex < MenuInfo->Info.OptionNum) {
+-      OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
++  case DISPLAY_MENU_ARMDECK_INFO:
++  case DISPLAY_MENU_ARMDECK_SETTINGS:
++  case DISPLAY_MENU_ARMDECK_ESP_FILES:
++  case DISPLAY_MENU_ARMDECK_MODEL:
++  case DISPLAY_MENU_ARMDECK_UNINSTALL:
++  case DISPLAY_MENU_ARMDECK_UNINSTALL_LIST:
++  case DISPLAY_MENU_ARMDECK_RESET:
++    if (OptionIndex < MenuInfo->Info.OptionNum) {      OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
+       Reason = MenuInfo->Info.MsgInfo[OptionItem].Action;
+     }
+     break;
+@@ -366,6 +550,34 @@ STATIC PAGES_ACTION MenuPagesAction[] = {
+             {
+                 MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
+             },
++        [DISPLAY_MENU_ARMDECK_INFO] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
++        [DISPLAY_MENU_ARMDECK_SETTINGS] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
++        [DISPLAY_MENU_ARMDECK_ESP_FILES] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
++        [DISPLAY_MENU_ARMDECK_UNINSTALL] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
++        [DISPLAY_MENU_ARMDECK_UNINSTALL_LIST] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
++        [DISPLAY_MENU_ARMDECK_MODEL] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
++        [DISPLAY_MENU_ARMDECK_RESET] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
+ };
+ 
+ /* Start key detection timer
+@@ -376,6 +588,12 @@ StartKeyDetectTimer ()
+ {
+   EFI_STATUS Status;
+ 
++  /* 事件已被关闭（或已请求退出菜单）时不要再对空句柄 arm 定时器 —— 否则会走
++   * 到 ExitMenuKeysDetection()，在通知栈里再清一次屏/恢复 logo。 */
++  if ((CallbackKeyDetection == NULL) || KeyDetectExitRequested) {
++    return;
++  }
++
+   Status = gBS->SetTimer (CallbackKeyDetection, TimerRelative, 500000);
+   if (Status != EFI_SUCCESS) {
+     DEBUG ((EFI_D_ERROR, "ERROR: Failed to set keys detection Timer: %r\n",
+@@ -391,6 +609,10 @@ StartKeyDetectTimer ()
+   @retval EFI_SUCCESS   The entry point is executed successfully.
+   @retval other         Some error occurs when executing this entry point.
+  **/
++
++/* 浏览 ESP 页的音量键长按阈值：按住超过它才算长按（返回 / 重选分区）。 */
++#define ARMDECK_ESP_LONG_MS  800
++
+ STATIC VOID EFIAPI
+ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
+ {
+@@ -401,6 +623,11 @@ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
+   STATIC UINT32 LastKey = SCAN_NULL;
+   STATIC UINT64 KeyPressStartTime;
+ 
++  /* 已请求退出菜单：等主循环（应用上下文）收尾，这里不再读键/再触发动作。 */
++  if (KeyDetectExitRequested) {
++    return;
++  }
++
+   if (MenuInfo->Info.TimeoutTime > 0) {
+     TimerDiff = GetTimerCountms () - StartTimer;
+     if (TimerDiff > (MenuInfo->Info.TimeoutTime) * 1000) {
+@@ -420,10 +647,89 @@ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
+     goto Exit;
+   }
+ 
++  /* 浏览 ESP 页单独处理：短按音量键 = 滚动列表；长按（>= ARMDECK_ESP_LONG_MS）
++   * 音量上 = 返回主菜单、音量下 = 重选分区；电源键短按 = 确认。这样长按不会被
++   * 通用逻辑当成"连续滚动"，也不会因快速连按被误判。 */
++  if (MenuInfo->Info.MenuType == DISPLAY_MENU_ARMDECK_ESP_FILES) {
++    STATIC BOOLEAN EspLongFired = FALSE;
++
++    if (LastKey != CurrentKey) {
++      /* 键发生变化（含刚松开 SCAN_NULL）：短按在松开时执行。 */
++      if ((CurrentKey == SCAN_NULL) && (LastKey != SCAN_NULL)) {
++        UINT64 Held = GetTimerCountms () - KeyPressStartTime;
++
++        if (Held < ARMDECK_ESP_LONG_MS) {
++          switch (LastKey) {
++          case SCAN_UP:      ArmdeckEspScroll (MenuInfo, -1); break;
++          case SCAN_DOWN:    ArmdeckEspScroll (MenuInfo, 1);  break;
++          case SCAN_SUSPEND: PowerKeyFunc (MenuInfo);         break;
++          default: break;
++          }
++        }
++      }
++      KeyPressStartTime = GetTimerCountms ();
++      EspLongFired = FALSE;
++      LastKey = CurrentKey;
++      StartKeyDetectTimer ();
++      return;
++    }
++
++    /* 同一键仍按住：到达长按阈值触发一次（不重复滚动）。 */
++    if (((CurrentKey == SCAN_UP) || (CurrentKey == SCAN_DOWN)) &&
++        (!EspLongFired) &&
++        ((GetTimerCountms () - KeyPressStartTime) >= ARMDECK_ESP_LONG_MS)) {
++      EspLongFired = TRUE;
++      ArmdeckEspLongPress (MenuInfo, (CurrentKey == SCAN_UP) ? -1 : 1);
++    }
++
++    LastKey = CurrentKey;
++    StartKeyDetectTimer ();
++    return;
++  }
++
+   /* Initialize the key press start time when the key is pressed or released */
+   if (LastKey != CurrentKey)
+     KeyPressStartTime = GetTimerCountms ();
+ 
++  /* 主菜单：长按音量键 >= 3s → 旋转 90°（音量+ = 顺时针，音量- = 逆时针）并
++   * 持久化。短按仍是上下选择；子菜单不触发。处理完 return，避免落到通用
++   * 分发里再"选择"一次。 */
++  if (MenuInfo->Info.MenuType == DISPLAY_MENU_MORE_OPTION) {
++    STATIC BOOLEAN VolLongFired = FALSE;
++
++    if ((CurrentKey == SCAN_UP) || (CurrentKey == SCAN_DOWN)) {
++      if (!VolLongFired && ((GetTimerCountms () - KeyPressStartTime) >= 3000)) {
++        VolLongFired = TRUE;
++        /* 每次长按都步进 90°（音量+ 顺时针 / 音量- 逆时针），归一化到
++         * 0/90/180/270，不会累加成 360/450。 */
++        GopRotateStepDeg ((CurrentKey == SCAN_UP) ? 90 : -90);
++        VerifiedBootMenuRedrawMenu (MenuInfo);
++      }
++      LastKey = CurrentKey;
++      StartKeyDetectTimer ();
++      return;
++    }
++
++    if ((LastKey == SCAN_UP) || (LastKey == SCAN_DOWN)) {
++      /* 音量键刚松开：短按(<3s)才做上下选择；长按已旋转则吞掉。 */
++      if ((CurrentKey == SCAN_NULL) && !VolLongFired) {
++        if ((LastKey == SCAN_UP) &&
++            (MenuPagesAction[DISPLAY_MENU_MORE_OPTION].Up_Action_Func != NULL)) {
++          MenuPagesAction[DISPLAY_MENU_MORE_OPTION].Up_Action_Func (MenuInfo);
++        } else if ((LastKey == SCAN_DOWN) &&
++                   (MenuPagesAction[DISPLAY_MENU_MORE_OPTION].Down_Action_Func != NULL)) {
++          MenuPagesAction[DISPLAY_MENU_MORE_OPTION].Down_Action_Func (MenuInfo);
++        }
++      }
++      VolLongFired = FALSE;
++      LastKey = CurrentKey;
++      StartKeyDetectTimer ();
++      return;
++    }
++
++    VolLongFired = FALSE;
++  }
++
+   /* Check whether there is user key action that needed to do.
+    * There is key pressed currently. SCAN_NULL means there is no keystroke
+    * data available. Treat SCAN_NULL as a special key.
+@@ -433,6 +739,12 @@ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
+    */
+   TimerDiff = GetTimerCountms () - KeyPressStartTime;
+   if (TimerDiff > KEY_HOLD_TIME_MS || CurrentKey == SCAN_NULL) {
++    if (MenuInfo->Info.MenuType >= DISPLAY_MENU_MAX) {
++      DEBUG ((EFI_D_ERROR, "MenuKeysHandler: bad MenuType %u\n",
++              MenuInfo->Info.MenuType));
++      KeyPressStartTime = GetTimerCountms ();
++      return;
++    }
+     switch (LastKey) {
+     case SCAN_UP:
+       if (MenuPagesAction[MenuInfo->Info.MenuType].Up_Action_Func != NULL)
+@@ -475,11 +787,15 @@ MenuKeysDetectionInit (IN VOID *mMenuInfo)
+ 
+   if (IsEnableDisplayMenuFlagSupported ()) {
+     StartTimer = GetTimerCountms ();
++    KeyDetectExitRequested = FALSE;
+ 
+     /* Close the timer and event firstly */
+     if (CallbackKeyDetection) {
+       gBS->SetTimer (CallbackKeyDetection, TimerCancel, 0);
+       gBS->CloseEvent (CallbackKeyDetection);
++      /* 关了就置空：否则 CreateEvent 失败时 CallbackKeyDetection 会留下一个
++       * 悬空句柄，WaitForExitKeysDetection() 会永远等它。 */
++      CallbackKeyDetection = NULL;
+     }
+ 
+     /* Create event for handle key status */

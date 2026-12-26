@@ -1,0 +1,12 @@
+build-*
+*.img
+sig
+out/
+__pycache__/
+*.pyc
+.DS_Store
+**/.DS_Store
+
+# 本地文档，不随仓库分发
+*.md
+/docs/

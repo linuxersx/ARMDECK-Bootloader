@@ -1,0 +1,13 @@
+diff --git a/QcomModulePkg/Library/BootLib/UnlockMenu.c b/QcomModulePkg/Library/BootLib/UnlockMenu.c
+index ba893d16ab..46c712391f 100644
+--- a/QcomModulePkg/Library/BootLib/UnlockMenu.c
++++ b/QcomModulePkg/Library/BootLib/UnlockMenu.c
+@@ -452,7 +452,7 @@ UnlockMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
+   OptionMenuInfo->Info.OptionNum = UNLOCK_OPTION_NUM;
+ 
+   /* Initialize the option index */
+-  OptionMenuInfo->Info.OptionIndex = UNLOCK_OPTION_NUM;
++  OptionMenuInfo->Info.OptionIndex = 0;
+ 
+   return Status;
+ }

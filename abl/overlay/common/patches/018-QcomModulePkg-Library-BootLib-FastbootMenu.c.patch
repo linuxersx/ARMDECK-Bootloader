@@ -1,0 +1,78 @@
+diff --git a/QcomModulePkg/Library/BootLib/FastbootMenu.c b/QcomModulePkg/Library/BootLib/FastbootMenu.c
+index f4d65b51d7..4f0e7ea2a6 100644
+--- a/QcomModulePkg/Library/BootLib/FastbootMenu.c
++++ b/QcomModulePkg/Library/BootLib/FastbootMenu.c
+@@ -200,35 +200,6 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+      NOACTION},
+ };
+ 
+-STATIC EFI_STATUS CleanMessage (UINT32 MessageLen, UINT32 Location)
+-{
+-  EFI_STATUS Status = EFI_SUCCESS;
+-  UINT32 Count = 0;
+-  UINT32 Height = 0;
+-  MENU_MSG_INFO *MessageInfo = NULL;
+-
+-  MessageInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
+-  if (MessageInfo == NULL) {
+-    DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool.\n"));
+-    return EFI_OUT_OF_RESOURCES;
+-  }
+-
+-  if (MessageLen > sizeof (MessageInfo->Msg)) {
+-    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
+-    return EFI_OUT_OF_RESOURCES;
+-  }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
+-  }
+-
+-  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
+-                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
+-  Status = DrawMenu (MessageInfo, &Height);
+-
+-  FreePool (MessageInfo);
+-  return Status;
+-}
+-
+ /**
+   Update the fastboot option item
+   @param[in] OptionItem  The new fastboot option item
+@@ -243,11 +214,7 @@ UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
+   UINT32 Location = 0;
+   UINT32 Height = 0;
+   UINT32 LineHeight = 0;
+-  UINT32 ClearStrLen = 0;
+   MENU_MSG_INFO *FastbootLineInfo = NULL;
+-  UINT32 AlternateMsgLen = AsciiStrLen (mFastbootAlternateWarnMsgInfo[0].Msg);
+-  UINT32 CommonMsgLen = AsciiStrLen (mFastbootCommonWarnMsgInfo[0].Msg);
+-  UINT32 MaxLineLen = 0;
+ 
+   FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
+   if (FastbootLineInfo == NULL) {
+@@ -278,22 +245,9 @@ UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
+   /* Add one more black line for message info */
+   Location += Height * 2;
+ 
+-  /* Clear the screen before drawing */
+-  MaxLineLen = AsciiStrLen (FastbootLineInfo->Msg);
+-  if (FixedPcdGetBool (EnableForceBootAlternateSlot) &&
+-    IsSlotsUbootable ()) {
+-    ClearStrLen = AlternateMsgLen;
+-    if (AlternateMsgLen < CommonMsgLen) {
+-      ClearStrLen = CommonMsgLen;
+-    }
+-    if (ClearStrLen % MaxLineLen) {
+-      ClearStrLen = (ClearStrLen / MaxLineLen + 1) * MaxLineLen;
+-    }
+-    Status = CleanMessage (ClearStrLen, Location);
+-    if (Status != EFI_SUCCESS) {
+-     goto Exit;
+-    }
+-  }
++  /* b94: 不再用 CleanMessage 抹行。它会构造一条超长空格行（ClearStrLen 可到
++   * 240），DrawMenu 处理时卡死，结果 fastboot 菜单只画出 START、后面的信息
++   * 行都不画。改成由后面的 DrawMenu 直接覆盖信息行即可。 */
+ 
+   if (mFastbootOptionTitle[OptionItem].Action == ALTERNATESLOT) {
+     mFastbootAlternateWarnMsgInfo[0].Location = Location;

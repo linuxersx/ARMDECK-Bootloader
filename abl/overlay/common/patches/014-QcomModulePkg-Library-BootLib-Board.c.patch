@@ -1,0 +1,104 @@
+diff --git a/QcomModulePkg/Library/BootLib/Board.c b/QcomModulePkg/Library/BootLib/Board.c
+index 05786cae0e..b779ff5c5f 100644
+--- a/QcomModulePkg/Library/BootLib/Board.c
++++ b/QcomModulePkg/Library/BootLib/Board.c
+@@ -898,6 +898,99 @@ BoardHwPlatformName (CHAR8 *StrHwPlatform, UINT32 Len)
+     StrHwPlatform[ChipIdValidLen - 1] = '\0';
+ }
+ 
++/* The ChipInfo protocol reports short part numbers ("QCS8550", "SM8550").
++ * Translate the ones we ship for into the name Qualcomm markets them under,
++ * so the System Info page shows something a human recognises. Anything not in
++ * the table falls through unchanged, which keeps unknown silicon readable.
++ */
++VOID
++BoardSocMarketingName (CHAR8 *StrSocName, UINT32 Len)
++{
++  /* SoC 名表：按 chipid（BoardPlatformRawChipId）→ 商品名。照 OpenABL-source
++   * (OpenAblStats.c mOpenAblSocNames) 对齐，覆盖所有已知 chipid。 */
++  STATIC CONST struct {
++    UINT32 ChipId;
++    CHAR8 *Name;
++  } SocNames[] = {
++    { 0x164, "Snapdragon 865 (SM8250)" },
++    { 0x1BC, "Snapdragon 662 (SM6115)" },
++    { 0x207, "Snapdragon 8 Gen 2 (SM8550)" },
++    { 0x212, "Snapdragon 4 Gen 1 (SM4450)" },
++    { 0x22D, "Snapdragon 8 Gen 3 (SM8650)" },
++    { 0x238, "Snapdragon G1 Gen 2" },
++    { 0x259, "Snapdragon G3x Gen 2" },
++    { 0x25B, "Snapdragon 8 Gen 2 (SM8550)" },
++    { 0x26A, "Snapdragon 8 Elite Gen 1" },
++    { 0x28E, "Snapdragon G1 Gen 2" },
++    { 0x2AA, "Snapdragon G3 Gen 3" },
++    { 0x2C2, "Snapdragon 8 Elite Gen 1" },
++  };
++  EFI_STATUS Status;
++  EFI_CHIPINFO_PROTOCOL *pChipInfoProtocol;
++  CHAR8 ChipId[EFICHIPINFO_MAX_ID_LENGTH] = { 0 };
++  UINT32 ChipId32;
++  UINT32 i;
++
++  if (StrSocName == NULL || Len == 0) {
++    return;
++  }
++
++  StrSocName[0] = '\0';
++
++  /* 先按 chipid（与 OpenABL 一致）。 */
++  ChipId32 = BoardPlatformRawChipId ();
++  for (i = 0; i < ARRAY_SIZE (SocNames); i++) {
++    if (ChipId32 == SocNames[i].ChipId) {
++      AsciiStrnCpyS (StrSocName, Len, SocNames[i].Name,
++                     AsciiStrLen (SocNames[i].Name));
++      return;
++    }
++  }
++
++  /* 兜底：原始部件号串（ChipId string，如 "CQ8725S"）。 */
++  Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL,
++                                (VOID **)&pChipInfoProtocol);
++  if (EFI_ERROR (Status)) {
++    return;
++  }
++
++  Status = pChipInfoProtocol->GetChipIdString (
++      pChipInfoProtocol, ChipId, sizeof (ChipId));
++  if (EFI_ERROR (Status)) {
++    return;
++  }
++
++  AsciiStrnCpyS (StrSocName, Len, ChipId, AsciiStrLen (ChipId));
++}
++
++/* Raw part number as reported by the silicon, for cross checking whatever
++ * BoardSocMarketingName() made of it.
++ */
++VOID
++BoardChipIdString (CHAR8 *StrChipId, UINT32 Len)
++{
++  EFI_STATUS Status;
++  EFI_CHIPINFO_PROTOCOL *pChipInfoProtocol;
++
++  if (StrChipId == NULL || Len == 0) {
++    return;
++  }
++
++  StrChipId[0] = '\0';
++
++  Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL,
++                                (VOID **)&pChipInfoProtocol);
++  if (EFI_ERROR (Status)) {
++    return;
++  }
++
++  Status = pChipInfoProtocol->GetChipIdString (pChipInfoProtocol, StrChipId,
++                                               Len);
++  if (EFI_ERROR (Status)) {
++    StrChipId[0] = '\0';
++  }
++}
++
+ EFI_STATUS GetDdrSize (UINT64 *DdrSizeRet)
+ {
+   EFI_STATUS Status;

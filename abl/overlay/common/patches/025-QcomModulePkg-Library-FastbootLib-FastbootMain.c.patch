@@ -1,0 +1,59 @@
+diff --git a/QcomModulePkg/Library/FastbootLib/FastbootMain.c b/QcomModulePkg/Library/FastbootLib/FastbootMain.c
+index 05554a6d83..3d3be8fe9b 100755
+--- a/QcomModulePkg/Library/FastbootLib/FastbootMain.c
++++ b/QcomModulePkg/Library/FastbootLib/FastbootMain.c
+@@ -160,7 +160,7 @@ DummyNotify (IN EFI_EVENT Event, IN VOID *Context)
+ {
+ }
+ 
+-STATIC EFI_STATUS FastbootUsbDeviceStart (VOID)
++EFI_STATUS FastbootUsbDeviceStart (VOID)
+ {
+   EFI_STATUS Status;
+   EFI_USB_BUS_SPEED UsbMaxSupportSpeed;
+@@ -267,6 +267,10 @@ FastbootUsbDeviceStop (VOID)
+ {
+   EFI_STATUS Status;
+ 
++  if (Fbd.UsbDeviceProtocol == NULL) {
++    return EFI_SUCCESS;
++  }
++
+   /* Free the Rx & Tx Buffers */
+   Status = Fbd.UsbDeviceProtocol->FreeTransferBuffer (Fbd.gTxBuffer);
+   if (EFI_ERROR (Status)) {
+@@ -281,9 +285,21 @@ FastbootUsbDeviceStop (VOID)
+ 
+   FreePool ((DescSet.Descriptors));
+   FreePool ((DescSet.SSDescriptors));
++
++  /* v235: 清干净，让 FastbootUsbIsStarted() 正确反映状态，重复 Stop 也安全。 */
++  Fbd.UsbDeviceProtocol = NULL;
++  Fbd.gTxBuffer         = NULL;
++  Fbd.gRxBuffer         = NULL;
+   return Status;
+ }
+ 
++/* v235: 见 FastbootMain.h。 */
++BOOLEAN
++FastbootUsbIsStarted (VOID)
++{
++  return (Fbd.UsbDeviceProtocol != NULL);
++}
++
+ /* Process bulk transfer out come for Rx */
+ STATIC EFI_STATUS
+ ProcessBulkXfrCompleteRx (IN USB_DEVICE_TRANSFER_OUTCOME *Uto)
+@@ -352,6 +368,12 @@ EFI_STATUS HandleUsbEvents (VOID)
+   USB_DEVICE_EVENT_DATA Payload;
+   UINTN PayloadSize;
+ 
++  /* v58: the ABL menu services this same USB stack while it is on screen, so
++   * HandleUsbEvents() can be called before FastbootUsbDeviceStart() ran. */
++  if (Fbd.UsbDeviceProtocol == NULL) {
++    return Status;
++  }
++
+   /* Look for Event from Usb device protocol */
+   Fbd.UsbDeviceProtocol->HandleEvent (&Msg, &PayloadSize, &Payload);
+   if (UsbDeviceEventDeviceStateChange == Msg) {

@@ -1,0 +1,600 @@
+diff --git a/QcomModulePkg/Library/BootLib/DrawUI.c b/QcomModulePkg/Library/BootLib/DrawUI.c
+index 0e456dbe34..dd7fd8d68a 100755
+--- a/QcomModulePkg/Library/BootLib/DrawUI.c
++++ b/QcomModulePkg/Library/BootLib/DrawUI.c
+@@ -62,6 +62,8 @@
+  *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ 
++#include <Library/ArmdeckCjkFont.h>
++#include <Library/ArmdeckCjkFontSmall.h>
+ #include <Library/BaseLib.h>
+ #include <Library/BaseMemoryLib.h>
+ #include <Library/DebugLib.h>
+@@ -73,12 +75,58 @@
+ #include <Library/UpdateDeviceTree.h>
+ #include <Protocol/GraphicsOutput.h>
+ #include <Uefi.h>
++#include <Protocol/HiiDatabase.h>
+ #include <Protocol/HiiFont.h>
+ 
++EFI_STATUS GopRotateEnable (EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop);
++
++
+ STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *GraphicsOutputProtocol;
++
++/*
++ * v321: 切 USB host 之后 GOP 的 Mode/Blt 状态会变，DrawUI 缓存的
++ * GraphicsOutputProtocol + GopRotate 的 Blt/宽高会失效，导致菜单黑屏。
++ * 这个函数把显示链路重新挂一遍：先恢复原始 Blt/宽高，再重新取 GOP、
++ * 重新挂旋转 hook，最后清屏。
++ */
++VOID
++DrawUIResetDisplay (VOID)
++{
++  GopRotateDisable ();
++
++  GraphicsOutputProtocol = NULL;
++  if ((gST != NULL) && (gST->ConsoleOutHandle != NULL)) {
++    gBS->HandleProtocol (gST->ConsoleOutHandle,
++                         &gEfiGraphicsOutputProtocolGuid,
++                         (VOID **)&GraphicsOutputProtocol);
++  }
++
++  if (GraphicsOutputProtocol != NULL) {
++    (VOID)GopRotateEnable (GraphicsOutputProtocol);
++  }
++
++  if ((gST != NULL) && (gST->ConOut != NULL)) {
++    gST->ConOut->ClearScreen (gST->ConOut);
++  }
++}
++
++/* v245: 菜单里临时关掉旋转以便日志横排；失败返回菜单前用它恢复。 */
++VOID
++GopRotateRestore (VOID)
++{
++  if (GraphicsOutputProtocol != NULL) {
++    (VOID)GopRotateEnable (GraphicsOutputProtocol);
++  }
++}
+ STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL *LogoBlt;
+ STATIC EFI_HII_FONT_PROTOCOL  *gHiiFont = NULL;
+ 
++/* Declared here so DrawMenu() can take the CJK path before the package
++ * registration helpers are defined further down. */
++STATIC EFI_HII_HANDLE mArmdeckCjkFontHandle = NULL;
++STATIC BOOLEAN        mArmdeckCjkFontTried = FALSE;
++EFI_STATUS ArmdeckCjkFontInit (VOID);
++
+ STATIC CHAR16 *mFactorName[] = {
+         [1] = (CHAR16 *)L"",        [2] = (CHAR16 *)SYSFONT_2x,
+         [3] = (CHAR16 *)SYSFONT_3x, [4] = (CHAR16 *)SYSFONT_4x,
+@@ -93,20 +141,19 @@ STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL mColors[] = {
+         [BGR_YELLOW] = {0x00, 0xff, 0xff, 0x00},
+         [BGR_RED] = {0x00, 0x00, 0x98, 0x00},
+         [BGR_GREEN] = {0x00, 0xff, 0x00, 0x00},
+-        [BGR_BLUE] = {0xff, 0x00, 0x00, 0x00},
++        /* BGR_BLUE doubles as the selected-row fill (see the highlight paths),
++         * so keep it dark enough that the bright label colours stay legible.
++         * v303: switched the highlight to dark green per user request. */
++        [BGR_BLUE] = {0x00, 0x60, 0x00, 0x00},
+         [BGR_CYAN] = {0xff, 0xff, 0x00, 0x00},
+         [BGR_SILVER] = {0xc0, 0xc0, 0xc0, 0x00},
+ };
+ 
+ STATIC UINT32 GetResolutionWidth (VOID)
+ {
+-  STATIC UINT32 Width;
++  UINT32 Width;
+   EFI_HANDLE ConsoleHandle = (EFI_HANDLE)NULL;
+ 
+-  /* Get the width from the protocal at the first time */
+-  if (Width)
+-    return Width;
+-
+   if (GraphicsOutputProtocol == NULL) {
+     ConsoleHandle = gST->ConsoleOutHandle;
+     if (ConsoleHandle == NULL) {
+@@ -122,6 +169,7 @@ STATIC UINT32 GetResolutionWidth (VOID)
+       DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
+       return 0;
+     }
++    GopRotateEnable (GraphicsOutputProtocol);
+   }
+   Width = GraphicsOutputProtocol->Mode->Info->HorizontalResolution;
+   if (!Width)
+@@ -132,13 +180,9 @@ STATIC UINT32 GetResolutionWidth (VOID)
+ 
+ STATIC UINT32 GetResolutionHeight (VOID)
+ {
+-  STATIC UINT32 Height;
++  UINT32 Height;
+   EFI_HANDLE ConsoleHandle = (EFI_HANDLE)NULL;
+ 
+-  /* Get the height from the protocal at the first time */
+-  if (Height)
+-    return Height;
+-
+   if (GraphicsOutputProtocol == NULL) {
+     ConsoleHandle = gST->ConsoleOutHandle;
+     if (ConsoleHandle == NULL) {
+@@ -154,6 +198,7 @@ STATIC UINT32 GetResolutionHeight (VOID)
+       DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
+       return 0;
+     }
++    GopRotateEnable (GraphicsOutputProtocol);
+   }
+   Height = GraphicsOutputProtocol->Mode->Info->VerticalResolution;
+   if (!Height)
+@@ -162,6 +207,20 @@ STATIC UINT32 GetResolutionHeight (VOID)
+   return Height;
+ }
+ 
++/* Public view of the panel resolution, so the System Info page can report it
++ * without poking GOP itself. Rotation is already folded in by the static
++ * helpers above, so the numbers match the user visible geometry.
++ */
++VOID
++ArmdeckGetDisplayResolution (UINT32 *Width, UINT32 *Height)
++{
++  if (Width != NULL)
++    *Width = GetResolutionWidth ();
++
++  if (Height != NULL)
++    *Height = GetResolutionHeight ();
++}
++
+ EFI_STATUS BackUpBootLogoBltBuffer (VOID)
+ {
+   EFI_STATUS Status;
+@@ -292,7 +351,7 @@ STATIC UINT32 GetMaxRow (VOID)
+ }
+ 
+ /* Get Max font count per row */
+-STATIC UINT32 GetMaxFontCount (VOID)
++UINT32 GetMaxFontCount (VOID)
+ {
+   EFI_STATUS Status;
+   UINT32 FontBaseWidth = EFI_GLYPH_WIDTH;
+@@ -320,7 +379,7 @@ STATIC UINT32 GetMaxFontCount (VOID)
+   @retval    ScaleFactor     Get the suitable scale factor base on the
+                              scale factor's type.
+  **/
+-STATIC UINT32
++UINT32
+ GetFontScaleFactor (UINT32 ScaleFactorType)
+ {
+   UINT32 NumPerRow = 0;
+@@ -369,9 +428,108 @@ SetBltBuffer (EFI_IMAGE_OUTPUT *BltBuffer)
+   BltBuffer->Image.Screen = GraphicsOutputProtocol;
+ }
+ 
++/* TRUE when the message holds a byte that is not plain ASCII. Menu labels are
++ * stored as UTF-8 CHAR8, so this is the test that picks the CJK render path;
++ * the prebuilt latin-only labels keep the original sysfont path untouched. */
++STATIC BOOLEAN
++ArmdeckMsgHasNonAscii (CONST CHAR8 *Msg)
++{
++  CONST UINT8 *Ptr = (CONST UINT8 *)Msg;
++
++  while (*Ptr != 0) {
++    if (*Ptr >= 0x80) {
++      return TRUE;
++    }
++    Ptr++;
++  }
++  return FALSE;
++}
++
++/* Decode a NUL terminated UTF-8 string into a UTF-16 buffer. Labels stay CHAR8
++ * so the MENU_MSG_INFO layout and every AsciiStr* helper keep working; only
++ * rendering needs UTF-16. A malformed sequence becomes U+FFFD so one bad byte
++ * cannot desynchronise the rest of the line. */
++STATIC VOID
++ArmdeckUtf8ToUnicode (CONST CHAR8 *Src, CHAR16 *Dst, UINTN DstChars)
++{
++  CONST UINT8 *Ptr = (CONST UINT8 *)Src;
++  UINTN        Out = 0;
++  UINT32       Code;
++
++  if (DstChars == 0) {
++    return;
++  }
++
++  while (*Ptr != 0 && Out + 1 < DstChars) {
++    if (Ptr[0] < 0x80) {
++      Code = Ptr[0];
++      Ptr += 1;
++    } else if ((Ptr[0] & 0xE0) == 0xC0 && (Ptr[1] & 0xC0) == 0x80) {
++      Code = ((UINT32)(Ptr[0] & 0x1F) << 6) | (UINT32)(Ptr[1] & 0x3F);
++      Ptr += 2;
++    } else if ((Ptr[0] & 0xF0) == 0xE0 && (Ptr[1] & 0xC0) == 0x80 &&
++               (Ptr[2] & 0xC0) == 0x80) {
++      Code = ((UINT32)(Ptr[0] & 0x0F) << 12) | ((UINT32)(Ptr[1] & 0x3F) << 6) |
++             (UINT32)(Ptr[2] & 0x3F);
++      Ptr += 3;
++    } else if ((Ptr[0] & 0xF8) == 0xF0 && (Ptr[1] & 0xC0) == 0x80 &&
++               (Ptr[2] & 0xC0) == 0x80 && (Ptr[3] & 0xC0) == 0x80) {
++      Code = ((UINT32)(Ptr[0] & 0x07) << 18) | ((UINT32)(Ptr[1] & 0x3F) << 12) |
++             ((UINT32)(Ptr[2] & 0x3F) << 6) | (UINT32)(Ptr[3] & 0x3F);
++      Ptr += 4;
++    } else {
++      Code = 0xFFFD;
++      Ptr += 1;
++    }
++
++    if (Code > 0xFFFF) {
++      Code -= 0x10000;
++      Dst[Out++] = (CHAR16)(0xD800 + (Code >> 10));
++      if (Out + 1 >= DstChars) {
++        break;
++      }
++      Dst[Out++] = (CHAR16)(0xDC00 + (Code & 0x3FF));
++    } else {
++      Dst[Out++] = (CHAR16)Code;
++    }
++  }
++
++  Dst[Out] = 0;
++}
++
++/* Paint a full-width horizontal band. CJK option rows are not space padded
++ * (see DrawMenu), so this restores the whole-line highlight the latin font
++ * gets from the padding in ManipulateMenuMsg(). */
++STATIC VOID
++ArmdeckFillRowBackground (UINT32 Y, UINT32 Height, UINT32 ColorIndex)
++{
++  EFI_GRAPHICS_OUTPUT_BLT_PIXEL Pixel = mColors[ColorIndex];
++  UINT32 Width = GetResolutionWidth ();
++
++  if (Width == 0 || Height == 0 || GraphicsOutputProtocol == NULL) {
++    return;
++  }
++
++  GraphicsOutputProtocol->Blt (GraphicsOutputProtocol, &Pixel, EfiBltVideoFill,
++                               0, 0, 0, Y, Width, Height, 0);
++}
++
++/* b75: 进系统前把整屏填黑，减少 OLED 静态菜单残影。 */
++VOID
++ArmdeckClearScreenBlack (VOID)
++{
++  ArmdeckFillRowBackground (0, GetResolutionHeight (), BGR_BLACK);
++}
++
++/* (Removed) The selected-row outline made the highlight legible on photo-like
++ * backgrounds, but it also crossed the label glyphs and, under
++ * EFI_HII_DIRECT_TO_SCREEN, flashed on every highlight change. The highlight is
++ * now a plain solid band (see DrawMenu). */
++
+ STATIC VOID
+ SetDisplayInfo (MENU_MSG_INFO *TargetMenu,
+-                EFI_FONT_DISPLAY_INFO *FontDisplayInfo)
++                EFI_FONT_DISPLAY_INFO *FontDisplayInfo,
++                BOOLEAN Cjk)
+ {
+   /* Foreground */
+   FontDisplayInfo->ForegroundColor.Blue = mColors[TargetMenu->FgColor].Blue;
+@@ -382,12 +540,26 @@ SetDisplayInfo (MENU_MSG_INFO *TargetMenu,
+   FontDisplayInfo->BackgroundColor.Green = mColors[TargetMenu->BgColor].Green;
+   FontDisplayInfo->BackgroundColor.Red = mColors[TargetMenu->BgColor].Red;
+ 
+-  /* Set font name */
+-  FontDisplayInfo->FontInfoMask =
+-      EFI_FONT_INFO_ANY_SIZE | EFI_FONT_INFO_ANY_STYLE;
+-  gBS->CopyMem (&FontDisplayInfo->FontInfo.FontName,
+-                GetFontFactorName (TargetMenu->ScaleFactorType),
+-                StrSize (GetFontFactorName (TargetMenu->ScaleFactorType)));
++  if (Cjk) {
++    /* The armdeck faces are matched by name + size (the ANY_STYLE branch of
++     * IsFontInfoExisted()), so the size has to be the package's cell height. */
++    BOOLEAN  Big = (TargetMenu->ScaleFactorType == BIG_FACTOR);
++    CHAR16  *FontName = Big ? ARMDECK_FONT_NAME : ARMDECK_FONT_SMALL_NAME;
++
++    FontDisplayInfo->FontInfoMask       = EFI_FONT_INFO_ANY_STYLE;
++    FontDisplayInfo->FontInfo.FontSize  = Big ? ARMDECK_FONT_HEIGHT
++                                              : ARMDECK_FONT_SMALL_HEIGHT;
++    FontDisplayInfo->FontInfo.FontStyle = 0;
++    gBS->CopyMem (&FontDisplayInfo->FontInfo.FontName, FontName,
++                  StrSize (FontName));
++  } else {
++    /* Set font name */
++    FontDisplayInfo->FontInfoMask =
++        EFI_FONT_INFO_ANY_SIZE | EFI_FONT_INFO_ANY_STYLE;
++    gBS->CopyMem (&FontDisplayInfo->FontInfo.FontName,
++                  GetFontFactorName (TargetMenu->ScaleFactorType),
++                  StrSize (GetFontFactorName (TargetMenu->ScaleFactorType)));
++  }
+ }
+ 
+ STATIC VOID
+@@ -491,6 +663,8 @@ DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
+   CHAR16 FontMessage[MAX_MSG_SIZE];
+   UINT32 Height = GetResolutionHeight ();
+   UINT32 Width = GetResolutionWidth ();
++  UINT32 RowHeight;
++  BOOLEAN Cjk;
+ 
+   if (!Height || !Width) {
+     Status = EFI_OUT_OF_RESOURCES;
+@@ -520,10 +694,44 @@ DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
+     Status = EFI_OUT_OF_RESOURCES;
+     goto Exit;
+   }
+-  SetDisplayInfo (TargetMenu, FontDisplayInfo);
++  Cjk = ArmdeckMsgHasNonAscii (TargetMenu->Msg);
++  SetDisplayInfo (TargetMenu, FontDisplayInfo, Cjk);
++
++  /* The selected entry is the one whose BgColor was switched to BGR_BLUE;
++   * RowHeight is the band/outline height for that entry (and harmless on
++   * unselected rows). */
++  RowHeight = (TargetMenu->ScaleFactorType == BIG_FACTOR)
++                  ? ARMDECK_FONT_HEIGHT
++                  : ARMDECK_FONT_SMALL_HEIGHT;
++
++  if (Cjk) {
++    /* The CJK faces are proportional, so the byte-count based padding in
++     * ManipulateMenuMsg() would mis-size every row and could push a wide row
++     * onto a second line, doubling the height reported through pHeight and
++     * breaking the caller's layout. Draw the label unpadded and paint the
++     * whole-line highlight directly instead. */
++    ArmdeckCjkFontInit ();
++    if (mArmdeckCjkFontHandle == NULL) {
++      Status = EFI_NOT_READY;
++      goto Exit;
++    }
++    if (TargetMenu->Attribute == OPTION_ITEM ||
++        TargetMenu->Attribute == ALIGN_LEFT) {
++      ArmdeckFillRowBackground (TargetMenu->Location, RowHeight,
++                                TargetMenu->BgColor);
++    }
++    ArmdeckUtf8ToUnicode (TargetMenu->Msg, FontMessage, MAX_MSG_SIZE);
++  } else {
++    if (TargetMenu->BgColor == BGR_BLUE) {
++      ArmdeckFillRowBackground (TargetMenu->Location, RowHeight, BGR_BLUE);
++    }
++    ManipulateMenuMsg (TargetMenu);
++    AsciiStrToUnicodeStr (TargetMenu->Msg, FontMessage);
++  }
+ 
+-  ManipulateMenuMsg (TargetMenu);
+-  AsciiStrToUnicodeStr (TargetMenu->Msg, FontMessage);
++  /* Highlight is a plain solid band now: the old CJK row fill already paints it
++   * (TargetMenu->BgColor), and the non-CJK branch painted it just above. No
++   * outline, so nothing overlaps the glyphs and nothing flashes. */
+ 
+   Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
+                                (VOID **) &gHiiFont);
+@@ -534,9 +742,10 @@ DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
+   Status = gHiiFont->StringToImage (
+       gHiiFont,
+       /* Set to 0 for Bitmap mode */
+-      EFI_HII_DIRECT_TO_SCREEN | EFI_HII_OUT_FLAG_WRAP, FontMessage,
+-      FontDisplayInfo, &BltBuffer, 0, /* BltX */
+-      TargetMenu->Location,           /* BltY */
++      EFI_HII_DIRECT_TO_SCREEN |
++          (Cjk ? EFI_HII_IGNORE_IF_NO_GLYPH : EFI_HII_OUT_FLAG_WRAP),
++      FontMessage, FontDisplayInfo, &BltBuffer, 0, /* BltX */
++      TargetMenu->Location,                        /* BltY */
+       &RowInfoArray, &RowInfoArraySize, NULL);
+   if (Status != EFI_SUCCESS) {
+     DEBUG ((EFI_D_ERROR, "Failed to render a string to the display: %r\n",
+@@ -597,7 +806,9 @@ SetMenuMsgInfo (MENU_MSG_INFO *MenuMsgInfo,
+                 UINT32 Location,
+                 UINT32 Action)
+ {
+-  gBS->CopyMem (&MenuMsgInfo->Msg, Msg, AsciiStrSize (Msg));
++  /* v238: 原来的 CopyMem(AsciiStrSize(Msg)) 没有边界，Msg 超过 MAX_MSG_SIZE
++   * 就会越界写坏结构体（实测直接把屏幕搞黑）。改成安全拷贝。 */
++  AsciiStrnCpyS (MenuMsgInfo->Msg, MAX_MSG_SIZE, Msg, MAX_MSG_SIZE - 1);
+   MenuMsgInfo->ScaleFactorType = ScaleFactorType;
+   MenuMsgInfo->FgColor = FgColor;
+   MenuMsgInfo->BgColor = BgColor;
+@@ -636,7 +847,8 @@ UpdateMsgBackground (MENU_MSG_INFO *MenuMsgInfo, UINT32 NewBgColor)
+   return EFI_SUCCESS;
+ }
+ 
+-VOID DrawMenuInit (VOID)
++VOID
++DrawMenuInit (VOID)
+ {
+   EFI_STATUS Status = EFI_SUCCESS;
+ 
+@@ -649,3 +861,196 @@ VOID DrawMenuInit (VOID)
+   /* Clear the screen before start drawing menu */
+   gST->ConOut->ClearScreen (gST->ConOut);
+ }
++
++/*
++ * CJK glyph support for the menus.
++ *
++ * The prebuilt sysfontNx packages carry ASCII only, so the ideographs the
++ * menus want come from font packages registered here. GetGlyphBuffer() reads a
++ * character from an HII font package first and only falls back to the Simple
++ * Font packages for the rest, so the hand-tuned latin bitmaps used everywhere
++ * else stay in use.
++ *
++ * Two faces are registered: a large one for headings, and a smaller one for
++ * body rows that also carries its own, heavier latin face so the values mixed
++ * into those rows match the weight of the Chinese labels.
++ */
++
++/* Arbitrary but stable; only one CJK package list is ever registered. */
++STATIC EFI_GUID mArmdeckCjkFontGuid = {
++    0x6b8d1f42, 0x3c07, 0x4a5e, { 0x9d, 0x11, 0x7f, 0x2a, 0x84, 0xc6, 0x30, 0x5b }
++};
++
++STATIC EFI_HII_DATABASE_PROTOCOL  *mArmdeckHiiDb = NULL;
++
++/*
++ * Register the bundled CJK glyphs with the HII database. Idempotent, and the
++ * result is remembered so the information page can report what happened.
++ */
++EFI_STATUS
++ArmdeckCjkFontInit (VOID)
++{
++  EFI_STATUS                   Status;
++  EFI_HII_PACKAGE_LIST_HEADER *PackageList;
++  EFI_HII_PACKAGE_HEADER       EndPackage;
++  UINT8                       *Cursor;
++  UINTN                        PackageListSize;
++
++  if (mArmdeckCjkFontTried) {
++    return (mArmdeckCjkFontHandle != NULL) ? EFI_SUCCESS : EFI_NOT_FOUND;
++  }
++  mArmdeckCjkFontTried = TRUE;
++
++  Status = gBS->LocateProtocol (&gEfiHiiDatabaseProtocolGuid, NULL,
++                                (VOID **)&mArmdeckHiiDb);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "ARMDECK: no HII database protocol: %r\n", Status));
++    return Status;
++  }
++
++  EndPackage.Length = sizeof (EFI_HII_PACKAGE_HEADER);
++  EndPackage.Type   = EFI_HII_PACKAGE_END;
++
++  PackageListSize = sizeof (EFI_HII_PACKAGE_LIST_HEADER) +
++                    ARMDECK_FONT_PACKAGE_SIZE +
++                    ARMDECK_FONT_SMALL_PACKAGE_SIZE + sizeof (EndPackage);
++
++  PackageList = AllocateZeroPool (PackageListSize);
++  if (PackageList == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  CopyGuid (&PackageList->PackageListGuid, &mArmdeckCjkFontGuid);
++  PackageList->PackageLength = (UINT32)PackageListSize;
++
++  /* Both families go in one list so a single handle covers every size; the
++   * lookup is by font name, so having two packages here is not ambiguous. */
++  Cursor = (UINT8 *)(PackageList + 1);
++  CopyMem (Cursor, mArmdeckFontPkg, ARMDECK_FONT_PACKAGE_SIZE);
++  Cursor += ARMDECK_FONT_PACKAGE_SIZE;
++  CopyMem (Cursor, mArmdeckFontPkgSmall, ARMDECK_FONT_SMALL_PACKAGE_SIZE);
++  Cursor += ARMDECK_FONT_SMALL_PACKAGE_SIZE;
++  CopyMem (Cursor, &EndPackage, sizeof (EndPackage));
++
++  Status = mArmdeckHiiDb->NewPackageList (mArmdeckHiiDb, PackageList, NULL,
++                                          &mArmdeckCjkFontHandle);
++  FreePool (PackageList);
++
++  if (EFI_ERROR (Status)) {
++    mArmdeckCjkFontHandle = NULL;
++  }
++  DEBUG ((EFI_D_ERROR, "ARMDECK: CJK font package registration: %r\n", Status));
++  return Status;
++}
++
++/*
++ * Draw a UTF-16 string with the armdeck HII font package registered above.
++ *
++ * EFI_FONT_INFO_ANY_STYLE is the IsFontInfoExisted() branch that compares
++ * FontName and FontSize, and it is the only mask that reliably lands on this
++ * package: EFI_FONT_INFO_ANY_FONT compares FontStyle and FontSize only, so an
++ * earlier-registered package of the same size (sysfontNx) wins the lookup even
++ * though its name is different. Since the name is not "sysdefault",
++ * IsSystemFontInfo() returns FALSE and the SimpleFont fallback is not taken.
++ *
++ * HiiGetFontInfo() overwrites FontInfo.FontSize/FontStyle from the package, so
++ * the values here only need to be well formed. EFI_HII_IGNORE_IF_NO_GLYPH lets
++ * a stray character be skipped rather than failing the whole line.
++ */
++EFI_STATUS
++ArmdeckDrawUtf16Line (CONST CHAR16 *Text, UINT32 X, UINT32 Y, UINT32 *Rows,
++                      UINT32 *Width, UINT32 *Height, BOOLEAN Small)
++{
++  EFI_STATUS             Status;
++  EFI_FONT_DISPLAY_INFO *FontInfo;
++  EFI_IMAGE_OUTPUT      *Blt;
++  EFI_HII_ROW_INFO      *RowInfo = NULL;
++  UINTN                  RowInfoSize = 0;
++  UINTN                  NameSize;
++  CONST CHAR16          *FontName;
++  UINT32                 FontHeight;
++
++  if (Rows != NULL) {
++    *Rows = 0;
++  }
++  if (Width != NULL) {
++    *Width = 0;
++  }
++  if (Height != NULL) {
++    *Height = 0;
++  }
++
++  if (Text == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++  if (mArmdeckCjkFontHandle == NULL) {
++    return EFI_NOT_READY;
++  }
++
++  /* Both families live in the same package list, so which one to use is
++   * decided purely by name and size here. */
++  if (Small) {
++    FontName   = ARMDECK_FONT_SMALL_NAME;
++    FontHeight = ARMDECK_FONT_SMALL_HEIGHT;
++  } else {
++    FontName   = ARMDECK_FONT_NAME;
++    FontHeight = ARMDECK_FONT_HEIGHT;
++  }
++
++  FontInfo = AllocateZeroPool (sizeof (EFI_FONT_DISPLAY_INFO) +
++                               ARMDECK_FONT_NAME_BYTES);
++  if (FontInfo == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Blt = AllocateZeroPool (sizeof (EFI_IMAGE_OUTPUT));
++  if (Blt == NULL) {
++    FreePool (FontInfo);
++    return EFI_OUT_OF_RESOURCES;
++  }
++  SetBltBuffer (Blt);
++
++  NameSize = ARMDECK_FONT_NAME_BYTES;
++  StrCpyS (FontInfo->FontInfo.FontName, NameSize / sizeof (CHAR16), FontName);
++  FontInfo->FontInfoMask       = EFI_FONT_INFO_ANY_STYLE;
++  FontInfo->FontInfo.FontSize  = FontHeight;
++  FontInfo->FontInfo.FontStyle = 0;
++  FontInfo->ForegroundColor = mColors[BGR_SILVER];
++  FontInfo->BackgroundColor = mColors[BGR_BLACK];
++
++  Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
++                                (VOID **)&gHiiFont);
++  if (!EFI_ERROR (Status)) {
++    Status = gHiiFont->StringToImage (
++        gHiiFont,
++        EFI_HII_DIRECT_TO_SCREEN | EFI_HII_OUT_FLAG_WRAP |
++            EFI_HII_IGNORE_IF_NO_GLYPH,
++        (CHAR16 *)Text, FontInfo, &Blt, X, Y, &RowInfo, &RowInfoSize, NULL);
++  }
++
++  /* Hand the caller enough to tell "the glyphs were never drawn" apart from
++   * "they were drawn somewhere unexpected": a zero row count is the only
++   * unambiguous failure signal from StringToImage(). RowInfoSize coming back
++   * from StringToImage() is a row *count*, not a byte size. */
++  if (!EFI_ERROR (Status) && RowInfo != NULL && RowInfoSize != 0) {
++    if (Rows != NULL) {
++      *Rows = (UINT32)RowInfoSize;
++    }
++    if (Width != NULL) {
++      *Width = (UINT32)RowInfo[0].LineWidth;
++    }
++    if (Height != NULL) {
++      *Height = (UINT32)RowInfo[0].LineHeight;
++    }
++  }
++
++  if (RowInfo != NULL) {
++    FreePool (RowInfo);
++  }
++  FreePool (FontInfo);
++  FreePool (Blt);
++
++  return Status;
++}
++
++/* 旋转由 GopRotate.c 提供（GopRotateDisable/GopRotateEnable）。 */

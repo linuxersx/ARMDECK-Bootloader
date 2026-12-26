@@ -1,0 +1,120 @@
+diff --git a/QcomModulePkg/Library/avb/VerifiedBoot.c b/QcomModulePkg/Library/avb/VerifiedBoot.c
+index 41091275c2..edca6675ba 100644
+--- a/QcomModulePkg/Library/avb/VerifiedBoot.c
++++ b/QcomModulePkg/Library/avb/VerifiedBoot.c
+@@ -40,6 +40,7 @@
+ #include <Library/MenuKeysDetection.h>
+ #include <Library/VerifiedBootMenu.h>
+ #include <Library/LEOEMCertificate.h>
++#include <Library/ArmdeckLog.h>
+ #include "AvbPopulateBccParams.h"
+ 
+ STATIC CONST CHAR8 *VerityMode = " androidboot.veritymode=";
+@@ -598,6 +599,23 @@ ErrV3:
+   return Status;
+ }
+ 
++/* 从文件引导 Linux 用：只做 CheckImageHeader（填 HeaderVersion/PageSize 等），
++ * 不做 AVB 分区校验。Android 的 VB2 会去验证 dtbo_a / vendor_boot_a 等分区，
++ * 而 Linux 的 KERNEL 根本没有这些分区，必然 EFI_LOAD_ERROR。调用方随后自己
++ * 调 BootLinux()。 */
++EFI_STATUS
++LoadImageNoAuthForLinux (BootInfo *Info)
++{
++  UINT32   PageSize = 0;
++  BOOLEAN  FastbootPath = FALSE;
++
++  if (Info == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  return LoadBootImageNoAuth (Info, &PageSize, &FastbootPath);
++}
++
+ STATIC EFI_STATUS
+ #if DISABLE_DTBO_PARTITION
+ LoadImageNoAuth (BootInfo *Info)
+@@ -1580,9 +1598,13 @@ LoadImageAndAuthVB2 (BootInfo *Info, BOOLEAN HibernationResume,
+        FreePages (ImageHdrBuffer,
+                   ALIGN_PAGES (BOOT_IMG_MAX_PAGE_SIZE, ALIGNMENT_MASK_4KB));
+     }
++    ArmdeckLog ("[ABL] vb2: req=%u avb result=%u slotdata=%u\n",
++                (UINT32)NumRequestedPartition, (UINT32)Result,
++                (UINT32)(SlotData != NULL));
+   }
+ 
+   if (SlotData == NULL) {
++    ArmdeckLog ("[ABL] vb2: SlotData NULL -> Load Error\n");
+     Status = EFI_LOAD_ERROR;
+     Info->BootState = RED;
+     goto out;
+@@ -1640,6 +1662,8 @@ LoadImageAndAuthVB2 (BootInfo *Info, BOOLEAN HibernationResume,
+   }
+ 
+   if (Info->NumLoadedImages < NumRequestedPartition) {
++    ArmdeckLog ("[ABL] vb2: loaded=%u < req=%u -> Load Error\n",
++                (UINT32)Info->NumLoadedImages, (UINT32)NumRequestedPartition);
+     DEBUG ((EFI_D_ERROR, "ERROR: AvbSlotVerify slot data error: num of "
+                          "loaded partitions %d, requested %d\n",
+             Info->NumLoadedImages, NumRequestedPartition));
+@@ -1848,43 +1872,34 @@ DisplayVerifiedBootScreen (BootInfo *Info)
+     ShutdownDevice ();
+     break;
+   case YELLOW:
+-    Status = DisplayVerifiedBootMenu (DISPLAY_MENU_YELLOW);
+-    if (Status == EFI_SUCCESS) {
+-      WaitForExitKeysDetection ();
+-    } else {
+-      DEBUG ((EFI_D_INFO, "Your device has loaded a different operating system."
+-                          "\nWait for 5 seconds before proceeding\n"));
+-    }
++    /* The warning screen is deliberately not drawn, for the same reason as
++     * ORANGE above: it hijacks the display and its own key detection, and a
++     * half-drawn page leaves gMenuInfo.Info.MenuType at DISPLAY_MENU_YELLOW
++     * (the ZeroMem value) which breaks the boot menu's key dispatch.
++     * Info->BootState must stay YELLOW: it was already handed to KeyMaster
++     * above via SetRotAndBootStateAndVBH (Data.Color), so nothing changes for
++     * FBE/metadata. */
++    DEBUG ((EFI_D_INFO, "Device has loaded a different operating system, "
++                        "skipping the warning screen\n"));
+     break;
+   case ORANGE:
++    /* The unlocked-device warning screen is deliberately not drawn: it forced a
++     * 10 second wait and armed the power key ("PRESS POWER KEY TO PAUSE BOOT"),
++     * so a stray press could stall the boot. Info->BootState must stay ORANGE
++     * because KeyMaster/FBE depend on it (see LoadImageAndAuth above), but here
++     * nothing is rendered and no key detection is armed.
++     */
+     if (FfbmStr[0] != '\0' && !TargetBuildVariantUser ()) {
+       DEBUG ((EFI_D_VERBOSE, "Device will boot into FFBM mode\n"));
+     } else {
+-      Status = DisplayVerifiedBootMenu (DISPLAY_MENU_ORANGE);
+-      if (Status == EFI_SUCCESS) {
+-        WaitForExitKeysDetection ();
+-      } else {
+-        DEBUG (
+-            (EFI_D_INFO, "Device is unlocked, Skipping boot verification\n"));
+-      }
++      DEBUG (
++          (EFI_D_INFO, "Device is unlocked, Skipping boot verification\n"));
+     }
+     break;
+   default:
+     break;
+   }
+ 
+-  /* dm-verity warning */
+-  if ( !IsEnforcing () &&
+-       !Info->BootIntoRecovery) {
+-      Status = DisplayVerifiedBootMenu (DISPLAY_MENU_EIO);
+-      if (Status == EFI_SUCCESS) {
+-        WaitForExitKeysDetection ();
+-      } else {
+-        DEBUG ((EFI_D_INFO, "The dm-verity is not started in restart mode." \
+-              "\nWait for 30 seconds before proceeding\n"));
+-      }
+-  }
+-
+   return EFI_SUCCESS;
+ }
+ 

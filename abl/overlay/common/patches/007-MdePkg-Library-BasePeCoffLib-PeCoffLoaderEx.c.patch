@@ -1,0 +1,91 @@
+diff --git a/MdePkg/Library/BasePeCoffLib/PeCoffLoaderEx.c b/MdePkg/Library/BasePeCoffLib/PeCoffLoaderEx.c
+index 988b17ff09..f18dc5fda2 100644
+--- a/MdePkg/Library/BasePeCoffLib/PeCoffLoaderEx.c
++++ b/MdePkg/Library/BasePeCoffLib/PeCoffLoaderEx.c
+@@ -7,11 +7,17 @@
+ **/
+ 
+ #include "BasePeCoffLibInternals.h"
+-
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
+ 
+ /**
+-  Performs an Itanium-based specific relocation fixup and is a no-op on other
+-  instruction sets.
++  Performs a PE32/PE32+ specific relocation fixup. On AArch64 images the only
++  relocation type produced by the linker is DIR64, so that is all we need.
++
++  ARMDECK: this tree's generic PeCoffLoaderEx.c used to be a stub that always
++  returned RETURN_UNSUPPORTED. BasePeCoffLib.inf maps AARCH64 to this file, so
++  any AArch64 image carrying a .reloc section (e.g. GRUB's BOOTAA64.EFI) failed
++  LoadImage() with EFI_UNSUPPORTED. Restore the standard DIR64 handling.
+ 
+   @param  Reloc       The pointer to the relocation record.
+   @param  Fixup       The pointer to the address to fix up.
+@@ -29,7 +35,25 @@ PeCoffLoaderRelocateImageEx (
+   IN UINT64      Adjust
+   )
+ {
+-  return RETURN_UNSUPPORTED;
++  UINT64  *Fixup64;
++
++  Fixup64 = (UINT64 *)Fixup;
++
++  switch ((*Reloc) >> 12) {
++  case EFI_IMAGE_REL_BASED_DIR64:
++    WriteUnaligned64 (Fixup64, ReadUnaligned64 (Fixup64) + Adjust);
++    if (*FixupData != NULL) {
++      *FixupData = ALIGN_POINTER (*FixupData, sizeof (UINT64));
++      CopyMem (*FixupData, Fixup64, sizeof (UINT64));
++      *FixupData = *FixupData + sizeof (UINT64);
++    }
++    break;
++
++  default:
++    return RETURN_UNSUPPORTED;
++  }
++
++  return RETURN_SUCCESS;
+ }
+ 
+ /**
+@@ -59,9 +83,8 @@ PeCoffLoaderImageFormatSupported (
+ }
+ 
+ /**
+-  Performs an Itanium-based specific re-relocation fixup and is a no-op on other
+-  instruction sets. This is used to re-relocated the image into the EFI virtual
+-  space for runtime calls.
++  Performs a PE32/PE32+ specific re-relocation fixup used to re-relocate the
++  image into the EFI virtual space for runtime calls.
+ 
+   @param  Reloc       The pointer to the relocation record.
+   @param  Fixup       The pointer to the address to fix up.
+@@ -79,6 +102,25 @@ PeHotRelocateImageEx (
+   IN UINT64      Adjust
+   )
+ {
+-  return RETURN_UNSUPPORTED;
++  UINT64  *Fixup64;
++
++  Fixup64 = (UINT64 *)Fixup;
++
++  switch ((*Reloc) >> 12) {
++  case EFI_IMAGE_REL_BASED_DIR64:
++    *FixupData = ALIGN_POINTER (*FixupData, sizeof (UINT64));
++    if (*(UINT64 *)(*FixupData) != ReadUnaligned64 (Fixup64)) {
++      break;
++    }
++    WriteUnaligned64 (Fixup64, ReadUnaligned64 (Fixup64) + Adjust);
++    *FixupData = *FixupData + sizeof (UINT64);
++    break;
++
++  default:
++    DEBUG ((DEBUG_ERROR, "PeHotRelocateEx:unknown fixed type\n"));
++    return RETURN_UNSUPPORTED;
++  }
++
++  return RETURN_SUCCESS;
+ }
+ 

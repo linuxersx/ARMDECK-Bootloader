@@ -1,0 +1,81 @@
+diff --git a/QcomModulePkg/Library/BootLib/BootLib.inf b/QcomModulePkg/Library/BootLib/BootLib.inf
+index 07eac0dcf6..38e38a4ff0 100644
+--- a/QcomModulePkg/Library/BootLib/BootLib.inf
++++ b/QcomModulePkg/Library/BootLib/BootLib.inf
+@@ -111,6 +111,29 @@
+         Bootconfig.c
+ 	EarlyEthernet.c
+ 	EarlyUsbInit.c
++	ArmdeckInfo.c
++	ArmdeckModel.c
++	ArmdeckSettings.c
++	ArmdeckLog.c
++	BootESP.c
++	ArmdeckEspBrowse.c
++	ArmdeckSd.c
++	ArmdeckFat.c
++	ArmdeckUsbHost.c
++	ArmdeckUninstall.c
++	ArmdeckUninstallMenu.c
++	GopRotate.c
++	ArmdeckEntry.c
++	ArmdeckVars.c
++	ArmdeckFs.c
++	ArmdeckReclaim.c
++	ArmdeckMmio.c
++	ArmdeckBootCfw.c
++	ArmdeckUsb.c
++	ArmdeckBoard.c
++	ArmdeckFatCache.c
++	ArmdeckCmdline.c
++	ArmdeckDisplay.c
+ 
+ [Packages]
+ 	ArmPkg/ArmPkg.dec
+@@ -125,6 +148,8 @@
+ 	DxeServicesTableLib
+ 	UefiLib
+ 	CacheMaintenanceLib
++	IoLib
++	TimerLib
+ 	Zlib
+ 	ArmLib
+ 	BaseLib
+@@ -145,6 +170,7 @@
+ 	OpenDice
+ 
+ [Guids]
++	gFdtTableGuid
+ 	gEfiFileInfoGuid
+ 	gEfiSdRemovableGuid
+ 	gEfiFileSystemInfoGuid
+@@ -169,8 +195,15 @@
+ 	gEfiUfsLU7Guid
+         gEfiNvme0Guid
+ 	gVirtioMmioTransportGuid
++	gEfiFileSystemInfoGuid
++	gArmdeckVariableGuid
++	gArmdeckUefiPlatGuid
++	gArmdeckFixSdccEventGuid
++	gArmdeckBootCfwDisplayEventGuid
++	gArmdeckBootCfwReadyEventGuid
+ 
+ [Protocols]
++	gEfiUsb2HcProtocolGuid
+ 	gEfiSimpleTextInputExProtocolGuid
+ 	gEfiBlockIoProtocolGuid
+ 	gEfiLoadedImageProtocolGuid
+@@ -203,6 +236,13 @@
+ 	gEfiKernelProtocolGuid
+ 	gEfiDisplayPowerStateProtocolGuid
+ 	gEfiSoftSkuProtocolGuid
++	gEfiGraphicsOutputProtocolGuid
++	gEfiHiiDatabaseProtocolGuid
++	gEfiHiiFontProtocolGuid
++	gEfiCpuArchProtocolGuid
++	gQcomUsbConfigProtocolGuid
++	gQcomPilProtocolGuid
++	gQcomGlinkProtocolGuid
+ 
+ [FixedPcd]
+ 	gArmTokenSpaceGuid.PcdSystemMemoryBase

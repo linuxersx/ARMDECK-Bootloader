@@ -1,0 +1,16 @@
+diff --git a/QcomModulePkg/Library/FastbootLib/FastbootMain.h b/QcomModulePkg/Library/FastbootLib/FastbootMain.h
+index c528a50505..1869b0b2f4 100755
+--- a/QcomModulePkg/Library/FastbootLib/FastbootMain.h
++++ b/QcomModulePkg/Library/FastbootLib/FastbootMain.h
+@@ -53,7 +53,11 @@ typedef struct FasbootDevice {
+ } FastbootDeviceData;
+ 
+ FastbootDeviceData *GetFastbootDeviceData (VOID);
++EFI_STATUS FastbootUsbDeviceStart (VOID);
+ EFI_STATUS HandleUsbEvents (VOID);
+ EFI_STATUS FastbootUsbDeviceStop (VOID);
++/* v235: 菜单里要在跳去 GRUB 前停掉 fastboot USB 栈，但 FastbootUsbDeviceStop()
++ * 直接解引用 Fbd.UsbDeviceProtocol，没启动过就会崩。先问一句。 */
++BOOLEAN FastbootUsbIsStarted (VOID);
+ EFI_STATUS FastbootInitialize (VOID);
+ #endif

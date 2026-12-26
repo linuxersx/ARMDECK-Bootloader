@@ -1,0 +1,15 @@
+diff --git a/QcomModulePkg/Include/Library/VerifiedBootMenu.h b/QcomModulePkg/Include/Library/VerifiedBootMenu.h
+index b89d6e5b81..e8544452eb 100644
+--- a/QcomModulePkg/Include/Library/VerifiedBootMenu.h
++++ b/QcomModulePkg/Include/Library/VerifiedBootMenu.h
+@@ -33,6 +33,10 @@
+ 
+ EFI_STATUS
+ DisplayVerifiedBootMenu (DISPLAY_MENU_TYPE Type);
++VOID
++DisplayVerifiedBootMainMenu (VOID);
++EFI_STATUS
++VerifiedBootMenuRedrawMenu (OPTION_MENU_INFO *OptionMenuInfo);
+ EFI_STATUS
+ VerifiedBootOptionMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo);
+ EFI_STATUS

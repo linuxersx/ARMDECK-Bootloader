@@ -1,0 +1,12 @@
+diff --git a/MdeModulePkg/Library/PeiDxeDebugLibReportStatusCode/PeiDxeDebugLibReportStatusCode.inf b/MdeModulePkg/Library/PeiDxeDebugLibReportStatusCode/PeiDxeDebugLibReportStatusCode.inf
+index 3b4c6e8bfc..e740d9c8e3 100644
+--- a/MdeModulePkg/Library/PeiDxeDebugLibReportStatusCode/PeiDxeDebugLibReportStatusCode.inf
++++ b/MdeModulePkg/Library/PeiDxeDebugLibReportStatusCode/PeiDxeDebugLibReportStatusCode.inf
+@@ -38,6 +38,7 @@
+   BaseMemoryLibOptDxe
+   BaseLib
+   DebugPrintErrorLevelLib
++  PrintLib
+ 
+ [Pcd]
+   gEfiMdePkgTokenSpaceGuid.PcdDebugClearMemoryValue  ## SOMETIMES_CONSUMES

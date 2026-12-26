@@ -1,0 +1,108 @@
+diff --git a/makefile b/makefile
+index cf82cad4b0..0b1acab3dc 100644
+--- a/makefile
++++ b/makefile
+@@ -6,6 +6,7 @@ export SIGN_ABL_IMAGE := ${SIGN_ABL_IMAGE}
+ ifeq ($(BUILD_NATIVE_AARCH64),true)
+ 	export VERIFIED_BOOT := 0
+ 	export VERIFIED_BOOT_LE := false
++	export VERIFIED_BOOT_ENABLED := 1
+ 	export SEND_MILESTONE_CALL_LE := false
+ 	export ENABLE_LE_VARIANT := false
+ 	export VERITY_LE := false
+@@ -16,8 +17,10 @@ ifeq ($(BUILD_NATIVE_AARCH64),true)
+ 	export DYNAMIC_PARTITION_SUPPORT := 1
+ 	export USER_BUILD_VARIANT := false
+ 	export BOOTLOADER_OUT := $(pwd)/obj/ABL_OBJ
+-	export CLANG_BIN := /usr/bin/
+-	export CLANG_PREFIX := /usr/bin/aarch64-redhat-linux- 
++	# 允许环境变量覆盖：默认用本机 /usr/bin 的原生 aarch64 工具链；在 x86_64 Linux
++	# 上做交叉编译时设 CLANG_PREFIX（如 /usr/bin/aarch64-linux-gnu-）。
++	export CLANG_BIN ?= /usr/bin/
++	export CLANG_PREFIX ?= /usr/bin/aarch64-redhat-linux- 
+ 	export TARGET_ARCHITECTURE := arm64
+ 	export DISABLE_KERNEL_PROTOCOL := false
+ endif
+@@ -33,7 +36,7 @@ export MAKEPATH := $(MAKEPATH)
+ 
+ export CLANG35_BIN := $(CLANG_BIN)
+ ifeq ($(BUILD_NATIVE_AARCH64),true)
+-	export FUSE_LD := $(CLANG35_BIN)/ld
++	export FUSE_LD := $(CLANG35_BIN)/ld.lld
+ 	export EXTRA_GCC_ARG := -Wno-error=unused-command-line-argument
+ else
+ 	export FUSE_LD := $(CLANG35_BIN)/ld.lld
+@@ -52,6 +55,19 @@ endif
+ 
+ export BUILD_REPORT_DIR := $(BOOTLOADER_OUT)/build_report
+ ABL_OUT := $(BOOTLOADER_OUT)/Build
++ARMDECK_EMBED_USB_DXE ?= 0
++export ARMDECK_EMBED_USB_DXE
++
++# 对齐成品 SM8750：真实 pvmfw/BCC 路径（BootLib.inf/AvbLib.inf 的
++# CC_FLAGS = $(PVMFW_BCC_ENABLED) 是上游接线，这里负责把变量定义出来）。
++ARMDECK_PVMFW_BCC ?= 0
++export ARMDECK_PVMFW_BCC
++ifeq ($(ARMDECK_PVMFW_BCC),1)
++PVMFW_BCC_ENABLED := -DPVMFW_BCC
++else
++PVMFW_BCC_ENABLED :=
++endif
++export PVMFW_BCC_ENABLED
+ 
+ WORKSPACE=$(BUILDDIR)
+ TARGET_TOOLS := CLANG35
+@@ -60,7 +76,7 @@ BUILD_ROOT := $(ABL_OUT)/$(TARGET)_$(TARGET_TOOLS)
+ EDK_TOOLS := $(BUILDDIR)/BaseTools
+ EDK_TOOLS_BIN := $(EDK_TOOLS)/Source/C/bin
+ ABL_FV_IMG := $(BUILD_ROOT)/FV/abl.fv
+-ABL_FV_ELF := $(BOOTLOADER_OUT)/../../unsigned_abl.elf
++ABL_FV_ELF := $(BOOTLOADER_OUT)/unsigned_abl.elf
+ ifeq ($(AUTO_VIRT_ABL), 1)
+   ABL_FV_EFI := $(BOOTLOADER_OUT)/../../LinuxLoader.efi
+ endif
+@@ -340,7 +356,27 @@ cleanall:
+ $(EDK_TOOLS_PATH_MARK_FILE): $(EDK_TOOLS_SRC_FILE)
+ 	@$(call edk_tools_generate)
+ 
+-ABL_FV_IMG: $(EDK_TOOLS_PATH_MARK_FILE)
++# ---- 头文件依赖守卫（ARMDECK）----
++# EDK2 生成的 GNUmakefile 里每个 .obj 只依赖对应的 .c 和 AutoGen.h，不跟踪任何
++# 头文件。DrawUI.h 定义了跨多个 TU 共享的菜单 ABI：MENU_OPTION_ITEM_INFO 内嵌
++# OptionItems[OPTION_ACTION_MAX] 定长数组，改动它（例如往 OPTION_ITEM_ACTION
++# 枚举里插入新动作）会改变结构体大小及 MenuType/OptionNum 等字段偏移。若只改了
++# 头文件而没重编全部引用者，就会把新旧两种布局的 .obj 混链成同一个 gMenuInfo：
++# 主菜单把 MenuType 写进旧偏移，按键分派却按新偏移去读，于是"音量键失灵、电源键
++# 打印 PRESS POWER KEY TO CONTINUE"（b372 的实测现象）。这里在每次构建前比对
++# ABI 头的指纹，变了就把 BootLib 的 .obj 全清掉，强制一致重编。
++ARMDECK_ABI_HEADER := $(WORKSPACE)/QcomModulePkg/Include/Library/DrawUI.h
++ARMDECK_ABI_STAMP  := $(ABL_OUT)/.armdeck_abi_stamp
++.PHONY: armdeck_abi_guard
++armdeck_abi_guard:
++	@if [ ! -f "$(ARMDECK_ABI_STAMP)" ] || ! cmp -s "$(ARMDECK_ABI_STAMP)" "$(ARMDECK_ABI_HEADER)"; then \
++	  echo "==> DrawUI.h ABI 变化：清理 BootLib 目标文件并强制重编"; \
++	  rm -rf "$(BUILD_ROOT)/AARCH64/QcomModulePkg/Library/BootLib/BootLib/OUTPUT"; \
++	  mkdir -p "$(ABL_OUT)"; \
++	  cp -f "$(ARMDECK_ABI_HEADER)" "$(ARMDECK_ABI_STAMP)"; \
++	fi
++
++ABL_FV_IMG: $(EDK_TOOLS_PATH_MARK_FILE) armdeck_abi_guard
+ 	@. ./edksetup.sh BaseTools && \
+ 	build -p $(WORKSPACE)/QcomModulePkg/QcomModulePkg.dsc \
+ 	-a $(ARCHITECTURE) \
+@@ -350,6 +386,7 @@ ABL_FV_IMG: $(EDK_TOOLS_PATH_MARK_FILE)
+ 	-D VERIFIED_BOOT_LE=$(VERIFIED_BOOT_LE) \
+ 	-D SEND_MILESTONE_CALL_LE=$(SEND_MILESTONE_CALL_LE) \
+ 	-D VERIFIED_BOOT_ENABLED=$(VERIFIED_BOOT_ENABLED) \
++	-D PVMFW_BCC_ENABLED=$(PVMFW_BCC_ENABLED) \
+ 	-D ROOT_PARTLABEL_SUPPORT=$(ROOT_PARTLABEL_SUPPORT) \
+ 	-D USE_DUMMY_BCC=$(USE_DUMMY_BCC) \
+ 	-D EARLY_ETH_ENABLED=$(EARLY_ETH_ENABLED) \
+@@ -385,6 +422,7 @@ ABL_FV_IMG: $(EDK_TOOLS_PATH_MARK_FILE)
+         -D KERNEL_LOAD_ADDRESS=$(KERNEL_LOAD_ADDRESS) \
+         -D KERNEL_SIZE_RESERVED=$(KERNEL_SIZE_RESERVED) \
+ 	-D DISABLE_KERNEL_PROTOCOL=$(DISABLE_KERNEL_PROTOCOL) \
++	-D ARMDECK_EMBED_USB_DXE=$(ARMDECK_EMBED_USB_DXE) \
+ 	-D NAND_UBI_VOLUME_FLASHING_ENABLED=$(NAND_UBI_VOLUME_FLASHING_ENABLED) \
+ 	-D REMOVE_CARVEOUT_REGION=$(REMOVE_CARVEOUT_REGION) \
+ 	-D QSPA_BOOTCONFIG_ENABLE=$(QSPA_BOOTCONFIG_ENABLE) \

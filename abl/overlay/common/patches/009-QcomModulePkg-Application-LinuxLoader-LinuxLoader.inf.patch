@@ -1,0 +1,13 @@
+diff --git a/QcomModulePkg/Application/LinuxLoader/LinuxLoader.inf b/QcomModulePkg/Application/LinuxLoader/LinuxLoader.inf
+index 08718a41e1..91c3d7632b 100644
+--- a/QcomModulePkg/Application/LinuxLoader/LinuxLoader.inf
++++ b/QcomModulePkg/Application/LinuxLoader/LinuxLoader.inf
+@@ -111,6 +111,8 @@
+ 
+ [Guids]
+ 	gEfiFileInfoGuid
++	gEfiEventReadyToBootGuid
++	gEfiHobListGuid
+ 	gArmMpCoreInfoGuid
+ 	gEfiSdRemovableGuid
+ 	gEfiFileSystemInfoGuid

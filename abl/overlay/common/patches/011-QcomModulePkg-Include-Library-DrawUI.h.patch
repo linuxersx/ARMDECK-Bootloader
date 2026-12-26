@@ -1,0 +1,108 @@
+diff --git a/QcomModulePkg/Include/Library/DrawUI.h b/QcomModulePkg/Include/Library/DrawUI.h
+index b18a5b847c..277fd721f5 100644
+--- a/QcomModulePkg/Include/Library/DrawUI.h
++++ b/QcomModulePkg/Include/Library/DrawUI.h
+@@ -114,12 +114,28 @@ typedef enum {
+   DISPLAY_MENU_ORANGE,
+   DISPLAY_MENU_RED,
+   DISPLAY_MENU_EIO,
++  /* The single boot menu: it is both the warning page's option list and the
++   * standalone menu entered with volume-down at power-on. */
+   DISPLAY_MENU_MORE_OPTION,
+   DISPLAY_MENU_UNLOCK,
+   DISPLAY_MENU_FASTBOOT,
+   DISPLAY_MENU_UNLOCK_CRITICAL,
+   DISPLAY_MENU_LOCK,
+-  DISPLAY_MENU_LOCK_CRITICAL
++  DISPLAY_MENU_LOCK_CRITICAL,
++  DISPLAY_MENU_ARMDECK_SETTINGS,
++  DISPLAY_MENU_ARMDECK_INFO,
++  /* File browser: lists the .EFI files found on the SD card's FAT volume so
++   * the user can pick one to start. */
++  DISPLAY_MENU_ARMDECK_ESP_FILES,
++  /* 「卸载内部储存Linux」：LIST = 分区列表页，UNINSTALL = 二次确认页。 */
++  DISPLAY_MENU_ARMDECK_UNINSTALL_LIST,
++  DISPLAY_MENU_ARMDECK_UNINSTALL,
++  /* 「选择机型」页。 */
++  DISPLAY_MENU_ARMDECK_MODEL,
++  /* 「还原 ABL 为默认状态」的二次确认页。 */
++  DISPLAY_MENU_ARMDECK_RESET,
++  /* v303: 页面类型计数，用于"每页记住上次的高亮位置"的数组大小。 */
++  DISPLAY_MENU_MAX
+ } DISPLAY_MENU_TYPE;
+ 
+ typedef enum {
+@@ -151,6 +167,47 @@ typedef enum {
+   QMMI,
+   ALTERNATESLOT,
+   NOACTION,
++  ESP,
++  BOOT_EDL,
++  ARMDECK_SETTINGS,
++  ARMDECK_INFO,
++  ARMDECK_BACK,
++  ARMDECK_TOGGLE_SOURCE,
++  ARMDECK_TOGGLE_DEBUGLOG,
++  ARMDECK_ENTER_MENU,
++  /* SD 卡 EFI 浏览器：BROWSE 打开列表页，DIR 在卷列表里选中某个卷或在目录间
++   * 下钻，UP 向上返回，FILE 启动选中的镜像。 */
++  ARMDECK_ESP_BROWSE,
++  ARMDECK_ESP_DIR,
++  ARMDECK_ESP_UP,
++  ARMDECK_ESP_FILE,
++  /* 回卷到卷列表（任何深度都能用）。 */
++  ARMDECK_ESP_VOLSEL,
++  /* 启动已选定的 EFI 镜像（"启动 ESP"菜单项）；没有选定过时回退到默认
++   * \EFI\BOOT\BOOTAA64.EFI 搜索。 */
++  ARMDECK_ESP_BOOT,
++  /* 「选择机型(ROCKNIX兼容)」：扫描 \boot\grub\*.dtb，列出 model 供选择。 */
++  ARMDECK_MODEL_SELECT,
++  /* 机型列表里选中某项。 */
++  ARMDECK_MODEL_PICK,
++  /* 「卸载内部储存Linux」：进确认页 → 确认后删除 userdata 之后的分区并
++   * 把 userdata 扩到磁盘末尾（不可逆，照 Armdeck 的 uninstall）。 */
++  ARMDECK_UNINSTALL,
++  /* b372: 确认流程第一步的「继续卸载」（列表页 → 二次确认页）。 */
++  ARMDECK_UNINSTALL_GO,
++  ARMDECK_UNINSTALL_CONFIRM,
++  /* 设置页：循环切换"自动启动来源"和"长按音量加来源"。 */
++  ARMDECK_TOGGLE_AUTOBOOT,
++  ARMDECK_TOGGLE_HOLDVOLUP,
++  /* 设置页：切换菜单语言（中文 / English）。持久化优先写 NV，misc 兜底。 */
++  ARMDECK_TOGGLE_LANG,
++  /* 设置页：切换 Android 系统槽（active slot）并重启。 */
++  ARMDECK_TOGGLE_SLOT,
++  /* 设置页：切换"把调试日志写到 SD 卡"的开关。 */
++  ARMDECK_TOGGLE_SDLOG,
++  /* 设置页：「还原 ABL 为默认状态」（先二次确认，确认后清 misc/NV 并复位内存态）。 */
++  ARMDECK_RESET_DEFAULTS,
++  ARMDECK_RESET_CONFIRM,
+   OPTION_ACTION_MAX,
+ } OPTION_ITEM_ACTION;
+ 
+@@ -202,5 +259,25 @@ UpdateMsgBackground (MENU_MSG_INFO *MenuMsgInfo, UINT32 NewBgColor);
+ EFI_STATUS BackUpBootLogoBltBuffer (VOID);
+ VOID RestoreBootLogoBitBuffer (VOID);
+ VOID FreeBootLogoBltBuffer (VOID);
++VOID GopRotateDisable (VOID);
++/* 每行可容纳的字符数（按缩放因子换算），供调用方截断超长行避免 WRAP 折行。 */
++UINT32 GetMaxFontCount (VOID);
++UINT32 GetFontScaleFactor (UINT32 ScaleFactorType);
++VOID GopRotateRestore (VOID);
++VOID GopRotateSetClockwise (IN BOOLEAN Clockwise);
++BOOLEAN GopRotateGetClockwise (VOID);
++VOID GopRotateToggle (VOID);
++VOID GopRotateStepDeg (IN INT32 Delta);
++
++/* v321: 切 USB host 后重新挂一遍显示链路（恢复 Blt/宽高 + 重取 GOP + 重 hook）。 */
++VOID DrawUIResetDisplay (VOID);
++VOID ArmdeckClearScreenBlack (VOID);
+ VOID DrawMenuInit (VOID);
++VOID
++ArmdeckGetDisplayResolution (UINT32 *Width, UINT32 *Height);
++EFI_STATUS
++ArmdeckCjkFontInit (VOID);
++EFI_STATUS
++ArmdeckDrawUtf16Line (CONST CHAR16 *Text, UINT32 X, UINT32 Y, UINT32 *Rows,
++                      UINT32 *Width, UINT32 *Height, BOOLEAN Small);
+ #endif
