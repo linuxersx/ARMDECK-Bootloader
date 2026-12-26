@@ -68,6 +68,7 @@
 #include <Library/BootLinux.h>
 
 STATIC MiscVirtualABMessage *VirtualAbMsg = NULL;
+BOOLEAN gArmdeckBootAndroid = FALSE;
 
 STATIC EFI_STATUS
 WriteVirtualABMessage (UINT8 MergeStatus)
@@ -387,6 +388,21 @@ RecoveryInit (BOOLEAN *BootIntoRecovery)
        !AsciiStrnCmp (Msg->Command, RECOVERY_BOOT_FASTBOOT,
                           AsciiStrLen (RECOVERY_BOOT_FASTBOOT))) {
     *BootIntoRecovery = TRUE;
+  }
+
+  /* ArmDeck: one-shot reboot-to-android from misc BCB command.
+   * Clear the command immediately so the next normal boot returns to the
+   * configured boot source. */
+  if (!AsciiStrnCmp (Msg->Command, ARMDECK_BOOT_ANDROID_COMMAND,
+                     AsciiStrLen (ARMDECK_BOOT_ANDROID_COMMAND))) {
+    gArmdeckBootAndroid = TRUE;
+    *BootIntoRecovery = FALSE;
+    ZeroMem (Msg->Command, sizeof (Msg->Command));
+    Status = WriteToPartition (&Ptype, Msg, sizeof (struct RecoveryMessage));
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_WARN, "Failed to clear misc boot-android command: %r\n",
+              Status));
+    }
   }
 
   FreePool (PartitionData);

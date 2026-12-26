@@ -51,7 +51,7 @@ src_fingerprint() {
       git -C "$SRC" rev-parse HEAD 2>/dev/null
       git -C "$SRC" diff HEAD 2>/dev/null
       git -C "$SRC" ls-files --others --exclude-standard 2>/dev/null \
-        | grep -vE '(^|/)Build/|^Conf/|\.armdeck_build_number$|\.armdeck_src_hash$|\.elf$|\.log$|\.bin$' \
+        | { grep -vE '(^|/)Build/|^Conf/|\.armdeck_build_number$|\.armdeck_src_hash$|\.elf$|\.log$|\.bin$' || true; } \
         | LC_ALL=C sort \
         | while IFS= read -r f; do
             echo "== $f"

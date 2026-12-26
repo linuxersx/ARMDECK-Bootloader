@@ -72,6 +72,7 @@
 
 #define RECOVERY_BOOT_RECOVERY "boot-recovery"
 #define RECOVERY_BOOT_FASTBOOT "boot-fastboot"
+#define ARMDECK_BOOT_ANDROID_COMMAND "armdeck-boot-android"
 #define RECOVERY_FACTORY_DATA_RESET \
   "recovery\n--wipe_data\n--reason=MainClearConfirm"
 
@@ -122,6 +123,9 @@ typedef struct {
   UINT8 SourceStatus;   // Slot number when merge_status was written.
   UINT8 Reserved[57];
 } __attribute__ ((packed)) MiscVirtualABMessage;
+
+/* ArmDeck: misc BCB command "armdeck-boot-android" was consumed this boot. */
+extern BOOLEAN gArmdeckBootAndroid;
 
 EFI_STATUS
 RecoveryInit (BOOLEAN *BootIntoRecovery);

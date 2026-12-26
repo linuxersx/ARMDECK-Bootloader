@@ -151,7 +151,7 @@ BOOL recovery_check_command_trigger(void)
 #ifndef MTK_COMBO_NAND_SUPPORT
 	const unsigned int size = (devinfo.pagesize) * MISC_PAGES;
 #else
-    const unsigned int size = mtk_nand_page_size() * MISC_PAGES;
+	const unsigned int size = mtk_nand_page_size() * MISC_PAGES;
 #endif
 #else
 	const unsigned int size = 2048 * MISC_PAGES;
@@ -181,17 +181,40 @@ BOOL recovery_check_command_trigger(void)
 #ifndef MTK_COMBO_NAND_SUPPORT
 	memcpy(pmisc_msg, &pdata[(devinfo.pagesize) * MISC_COMMAND_PAGE], sizeof(misc_msg));
 #else
-    memcpy(pmisc_msg, &pdata[(mtk_nand_page_size()) * MISC_COMMAND_PAGE], sizeof(misc_msg));
+	memcpy(pmisc_msg, &pdata[(mtk_nand_page_size()) * MISC_COMMAND_PAGE], sizeof(misc_msg));
 #endif
 #else
 	memcpy(pmisc_msg, pdata, sizeof(misc_msg));
 #endif
+
+	misc_msg.command[sizeof(misc_msg.command) - 1] = '\0';
 
 #ifdef LOG_VERBOSE
 	dprintf(INFO, "Boot command: %.*s\n", sizeof(misc_msg.command), misc_msg.command);
 	dprintf(INFO, "Boot status: %.*s\n", sizeof(misc_msg.status), misc_msg.status);
 	dprintf(INFO, "Boot message\n\"%.20s\"\n", misc_msg.recovery);
 #endif
+
+	/* ArmDeck: one-shot reboot-to-android via misc BCB command.
+	 * 消费后清零 command，下一次正常启动仍按默认引导流程走。 */
+	if (strcmp(misc_msg.command, "armdeck-boot-android") == 0) {
+		dprintf(CRITICAL, "[BOOT] misc reboot-to-android\n");
+		memset(misc_msg.command, 0, sizeof(misc_msg.command));
+#if !defined(MTK_EMMC_SUPPORT) && !defined(MTK_UFS_SUPPORT)
+#ifndef MTK_COMBO_NAND_SUPPORT
+		memcpy(&pdata[(devinfo.pagesize) * MISC_COMMAND_PAGE], pmisc_msg, sizeof(misc_msg));
+#else
+		memcpy(&pdata[(mtk_nand_page_size()) * MISC_COMMAND_PAGE], pmisc_msg, sizeof(misc_msg));
+#endif
+#else
+		memcpy(pdata, pmisc_msg, sizeof(misc_msg));
+#endif
+		if (mboot_recovery_set_misc((uint32_t *)pdata, size) < 0)
+			dprintf(CRITICAL, "[BOOT] clear misc android command failed\n");
+		free(pdata);
+		g_boot_mode = NORMAL_BOOT;
+		return TRUE;
+	}
 
 	free(pdata);
 

@@ -543,6 +543,17 @@ flashless_boot:
   }
   else {
   boot_menu: ;
+    /* ArmDeck: one-shot reboot-to-android from misc BCB. Override keys,
+     * auto-boot setting and reset reason for this boot only. */
+    if (gArmdeckBootAndroid) {
+      ArmdeckLog ("[ABL] boot: misc reboot-to-android override\n");
+      BootIntoFastboot = FALSE;
+      BootIntoRecovery = FALSE;
+      BootReasonAlarm = FALSE;
+      MenuRequested = FALSE;
+      AltBootRequested = FALSE;
+      AutoBootRequested = FALSE;
+    }
     BootInfo Info = {0};
     Info.MultiSlotBoot = MultiSlotBoot;
     /* b497: LoadImageAndAuth 用 Info.Pname 找分区（"boot_a"/"boot_b"）。
@@ -578,7 +589,8 @@ flashless_boot:
     /* v166: 设置页的"自动启动"配置了来源时，不按任何键就直接走那个来源并跳过
      * 菜单。显式的 reboot 请求（fastboot/recovery/EDL）和闹钟启动优先，不被
      * 覆盖；音量加/音量下已经表态时也不再干预。 */
-    if (!MenuRequested && !AltBootRequested && !BootIntoRecovery &&
+    if (!gArmdeckBootAndroid &&
+        !MenuRequested && !AltBootRequested && !BootIntoRecovery &&
         !BootReasonAlarm && BootReason == NORMAL_MODE) {
       ARMDECK_BOOT_SOURCE AutoSource;
 

@@ -10,3 +10,5 @@ __pycache__/
 edk2-abl/.armdeck_src_hash
 edk2-abl/abl_qtestsign.elf
 edk2-abl/build_modulepkg.log
+
+edk2-abl/unsigned_abl.elf
