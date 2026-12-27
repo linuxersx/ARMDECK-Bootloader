@@ -30,7 +30,7 @@
 
 /* 构建 tag：__DATE__/__TIME__ 在增量构建中会被复用，单靠它们不可信，
  * 因此用固定 tag 标识构建来源；每次发版递增。 */
-#define ARMDECK_BUILD_TAG "b518"
+#define ARMDECK_BUILD_TAG "b519"
 #define INFO_LINE_COUNT   55
 
 /* b485: 系统信息页可能装不下（小屏 / 17 行全显示），改用滚动窗口。行数组和它

@@ -855,6 +855,10 @@ static void sd_scan_volume(const struct lk_fat_part *p, const char *tag)
 			continue;
 		if (!strcmp(fi.fname, ".") || !strcmp(fi.fname, ".."))
 			continue;
+		/* Update staging/rollback copies are not separate boot entries. */
+		if (!strcmp(fi.fname, "ARMDECK.prev") ||
+		    !strcmp(fi.fname, "ARMDECK.new"))
+			continue;
 		snprintf(path, sizeof(path), "0:/%s", fi.fname);
 		sd_scan_dirs++;
 		snprintf(st, sizeof(st), "scan: 检查 %s", path);

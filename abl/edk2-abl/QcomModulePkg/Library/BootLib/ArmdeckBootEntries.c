@@ -916,6 +916,12 @@ BeScanDir (
     if (BeAsciiEqual (Fi.fname, ".") || BeAsciiEqual (Fi.fname, "..")) {
       continue;
     }
+    /* ARMDECK.prev / ARMDECK.new are update rollback/staging copies, not
+     * separate boot entries. Hide them from the boot-options list. */
+    if (BeAsciiEqual (Fi.fname, "ARMDECK.prev") ||
+        BeAsciiEqual (Fi.fname, "ARMDECK.new")) {
+      continue;
+    }
 
     if (Dir[0] == '\\' && Dir[1] == '\0') {
       AsciiSPrint (Child, sizeof (Child), "\\%a", Fi.fname);
