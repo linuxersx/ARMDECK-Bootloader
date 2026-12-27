@@ -46,43 +46,25 @@ NUM=$(cat "$NUMFILE" 2>/dev/null || echo 98)
 TAGFILE="$SRC/QcomModulePkg/Library/BootLib/ArmdeckInfo.c"
 HASHFILE="$SRC/.armdeck_src_hash"
 src_fingerprint() {
-  if git -C "$SRC" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    {
-      git -C "$SRC" rev-parse HEAD 2>/dev/null
-      git -C "$SRC" diff HEAD 2>/dev/null
-      git -C "$SRC" ls-files --others --exclude-standard 2>/dev/null \
-        | { grep -vE '(^|/)Build/|^Conf/|\.armdeck_build_number$|\.armdeck_src_hash$|\.elf$|\.log$|\.bin$' || true; } \
-        | LC_ALL=C sort \
-        | while IFS= read -r f; do
-            echo "== $f"
-            if [ "$f" = "QcomModulePkg/Library/BootLib/ArmdeckInfo.c" ]; then
-              sed -E 's/#define ARMDECK_BUILD_TAG "b[0-9]+"/#define ARMDECK_BUILD_TAG ""/' "$SRC/$f"
-            else
-              cat "$SRC/$f"
-            fi
-          done
-    } | shasum -a 256 | awk '{print $1}'
-  else
-    # 源码不是 git 仓库（备份解包等）：按 QcomModulePkg 文件内容做指纹。
-    (
-      cd "$SRC" || exit 1
-      find QcomModulePkg -type f \
-        ! -path '*/Build/*' ! -path '*/Conf/*' \
-        ! -name '*.elf' ! -name '*.log' ! -name '*.bin' \
-        ! -name '.armdeck_build_number' ! -name '.armdeck_src_hash' \
-        | LC_ALL=C sort \
-        | while IFS= read -r f; do
-            echo "== $f"
-            if [ "$f" = "QcomModulePkg/Library/BootLib/ArmdeckInfo.c" ]; then
-              sed -E 's/#define ARMDECK_BUILD_TAG "b[0-9]+"/#define ARMDECK_BUILD_TAG ""/' "$f"
-            else
-              cat "$f"
-            fi
-          done
-    ) | shasum -a 256 | awk '{print $1}'
-  fi
+  # 始终按 QcomModulePkg 源文件内容计算指纹（不包含 HEAD/版本号/build tag），
+  # 这样多个 SoC 连续构建共用同一个 bNNN，提交版本号也不会再次递增。
+  (
+    cd "$SRC" || exit 1
+    find QcomModulePkg -type f \
+      ! -path '*/Build/*' ! -path '*/Conf/*' \
+      ! -name '*.elf' ! -name '*.log' ! -name '*.bin' \
+      ! -name '.armdeck_build_number' ! -name '.armdeck_src_hash' \
+      | LC_ALL=C sort \
+      | while IFS= read -r f; do
+          echo "== $f"
+          if [ "$f" = "QcomModulePkg/Library/BootLib/ArmdeckInfo.c" ]; then
+            sed -E 's/#define ARMDECK_BUILD_TAG "b[0-9]+"/#define ARMDECK_BUILD_TAG ""/' "$f"
+          else
+            cat "$f"
+          fi
+        done
+  ) | shasum -a 256 | awk '{print $1}'
 }
-
 CUR_FP="$(src_fingerprint)"
 LAST_FP="$(cat "$HASHFILE" 2>/dev/null || echo '')"
 if [ "$CUR_FP" != "$LAST_FP" ]; then
