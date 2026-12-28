@@ -26,20 +26,27 @@ except ImportError:
     sys.exit("python3 -m pip install pillow")
 
 # A clean sans face; the first one that exists wins.
+# Linux builds prefer the font bundled with the sibling ABL tree so glyph
+# output stays identical across hosts; system CJK fonts are fallbacks.
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))  # repo root
 FACES = [
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/System/Library/Fonts/STHeiti Medium.ttc",
     "/System/Library/Fonts/PingFang.ttc",
     "/System/Library/Fonts/Songti.ttc",
+    os.path.join(ROOT, "..", "abl", "edk2-abl", "QcomModulePkg",
+                 "Tools", "fonts", "Hiragino Sans GB.ttc"),
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
 ]
 
 # Sizes the menu draws with (px). Keep this in sync with boot_menu_ui.c.
 SIZES = [28, 20]
 
 ASCII_FIRST, ASCII_LAST = 0x20, 0x7E
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))  # repo root
 SOURCES = [
     "platform/mt6785/boot_mode_menu.c",
     "platform/mt6785/armdeck_gui.c",

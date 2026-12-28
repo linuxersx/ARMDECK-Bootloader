@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CMD="${1:-all}"
 
 build_lk() {
-    (cd "$ROOT/LK" && ./build.sh out/lk_build.img)
+    (cd "$ROOT/LK" && ./build.sh)
 }
 
 build_abl() {

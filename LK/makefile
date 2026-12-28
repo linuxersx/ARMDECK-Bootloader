@@ -40,6 +40,7 @@ OUTBIN := $(BUILDDIR)/lk.img
 OUTELF := $(BUILDDIR)/lk
 CONFIGHEADER := $(BUILDDIR)/config.h
 VERSIONHEADER := $(BUILDDIR)/version.h
+ARMDECK_VERSION ?= $(shell cat ../VERSION 2>/dev/null || echo 1.0.0)
 
 #Initialize the command-line flag ENABLE_TRUSTZONE. Value for flag passed in at command-line will take precedence
 ENABLE_TRUSTZONE := 0
@@ -303,6 +304,7 @@ $(VERSIONHEADER): versionheader
 	echo "/* LK_VER_TAG = <PROJECT>-<LAST_COMMIT_HASH>-<LAST_COMMIT_DATE>-<BUILD_DATE> */" >> $(VERSIONHEADER).tmp; \
 	echo "#define LK_VER_TAG \"$(PROJECT)-$(LAST_COMMIT_HASH)-$(LAST_COMMIT_DATE)-$(BUILD_DATE)\"" >> $(VERSIONHEADER).tmp; \
 	echo "#define PROJECT \"$(PROJECT)\"" >> $(VERSIONHEADER).tmp; \
+	echo "#define ARMDECK_VERSION \"$(ARMDECK_VERSION)\"" >> $(VERSIONHEADER).tmp; \
 	echo \#endif >> $(VERSIONHEADER).tmp; \
 	if [ -f "$(VERSIONHEADER)" ]; then \
 		if cmp "$(VERSIONHEADER).tmp" "$(VERSIONHEADER)"; then \

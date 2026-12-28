@@ -24,6 +24,9 @@
 #include <platform/sec_export.h>
 #include <platform/verified_boot.h>
 #include <string.h>
+#ifndef ARMDECK_VERSION
+#define ARMDECK_VERSION "unknown"
+#endif
 extern const char *mt_disp_get_lcm_id(void);
 extern const char *get_suffix(void);
 extern int set_active_slot(const char *suffix);
@@ -338,8 +341,8 @@ static void bm_info_build(void)
 	}
 
 	bm_info_label[5] = "LK 构建";
-	snprintf(bm_info_value[5], sizeof(bm_info_value[5]), "%s %s",
-		 __DATE__, __TIME__);
+	snprintf(bm_info_value[5], sizeof(bm_info_value[5]),
+		 "v%s %s %s", ARMDECK_VERSION, __DATE__, __TIME__);
 
 	for (i = 0; i < BM_INFO_ROWS; i++)
 		bm_info_value_ptr[i] = bm_info_value[i];
