@@ -24,6 +24,7 @@ void
 bm_menu_gui_invalidate (void)
 {
   UiRenderInvalidate ();
+  UiRenderInlinePopupInvalidate ();
 }
 
 void
@@ -74,6 +75,36 @@ void
 bm_menu_gui_pick_invalidate (void)
 {
   UiRenderPickInvalidate ();
+}
+
+void
+bm_menu_gui_dropdown (const char *title, const char *subtitle,
+                      const char *status, const char *footer,
+                      const char *selector_label, const char *selected,
+                      const char *desc, const char *const *labels, int count,
+                      int sel, int expanded)
+{
+  UiRenderDropdown (title, subtitle, status, footer, selector_label, selected,
+                    desc, labels, count, sel, expanded);
+}
+
+void
+bm_menu_gui_dropdown_invalidate (void)
+{
+  UiRenderDropdownInvalidate ();
+}
+
+void
+bm_menu_gui_inline_popup (const char *const *labels, int count, int sel,
+                          int redraw_all)
+{
+  UiRenderInlinePopup (labels, count, sel, redraw_all);
+}
+
+void
+bm_menu_gui_inline_popup_invalidate (void)
+{
+  UiRenderInlinePopupInvalidate ();
 }
 
 void

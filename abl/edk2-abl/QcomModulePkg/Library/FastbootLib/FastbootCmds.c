@@ -93,6 +93,9 @@ found at
 #include "MetaFormat.h"
 #include "SparseFormat.h"
 #include "Recovery.h"
+#include <Library/ArmdeckGamepad.h>
+#include <Library/ArmdeckDebug.h>
+#include <Library/IoLib.h>
 
 STATIC struct GetVarPartitionInfo part_info[] = {
     {"system", "partition-size:", "partition-type:", "", "ext4"},
@@ -3662,6 +3665,164 @@ CmdOemDevinfo (CONST CHAR8 *arg, VOID *data, UINT32 sz)
   FastbootOkay ("");
 }
 
+STATIC VOID
+FbDiagEmit (
+  IN CONST CHAR8  *Buf,
+  IN BOOLEAN       RawOnly
+  )
+{
+  CONST CHAR8 *P = Buf;
+  CHAR8 Line[MAX_RSP_SIZE];
+  UINTN Len;
+
+  while ((P != NULL) && (*P != '\0')) {
+    CONST CHAR8 *E = P;
+
+    while ((*E != '\0') && (*E != '\n')) {
+      E++;
+    }
+    Len = (UINTN)(E - P);
+    if (Len >= sizeof (Line)) {
+      Len = sizeof (Line) - 1;
+    }
+    if (Len > 0) {
+      AsciiStrnCpyS (Line, sizeof (Line), P, Len);
+      Line[Len] = '\0';
+      if (!RawOnly ||
+          ((Len >= 3) && (Line[0] == 'R') && (Line[1] == 'A') && (Line[2] == 'W'))) {
+        FastbootInfo (Line);
+        WaitForTransferComplete ();
+      }
+    }
+    P = (*E == '\n') ? (E + 1) : E;
+  }
+}
+
+STATIC VOID
+FbArmdeckDbgOut (IN CONST CHAR8 *Line)
+{
+  FastbootInfo (Line);
+  WaitForTransferComplete ();
+}
+
+STATIC VOID
+CmdOemArmdeckDbg (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  BOOLEAN Ok = ArmdeckDebugExec (Arg, FbArmdeckDbgOut);
+  if (Ok) {
+    FastbootOkay ("ok");
+  } else {
+    FastbootFail ("debug command failed");
+  }
+}
+
+STATIC VOID
+CmdOemArmdeckDiag (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CONST CHAR8 *P = Arg;
+
+  if (P != NULL) {
+    while (*P == ' ') {
+      P++;
+    }
+  }
+  if ((P != NULL) && (*P != '\0')) {
+    CmdOemArmdeckDbg (Arg, Data, Size);
+    return;
+  }
+  {
+    CHAR8 Buf[2048];
+    ArmdeckGamepadInit ();
+    ArmdeckGamepadDiag (Buf, sizeof (Buf));
+    FbDiagEmit (Buf, FALSE);
+    FastbootOkay ("armdeck diag");
+  }
+}
+
+STATIC VOID
+CmdOemArmdeckGpRaw (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8 Buf[2048];
+
+  ArmdeckGamepadInit ();
+  ArmdeckGamepadDiag (Buf, sizeof (Buf));
+  FbDiagEmit (Buf, TRUE);
+  FastbootOkay ("armdeck raw");
+}
+
+STATIC VOID
+CmdOemArmdeckGpWatch (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8  Line[MAX_RSP_SIZE];
+  CHAR8  Summary[64];
+  UINTN  Secs = 10;
+  UINTN  Ticks;
+  UINTN  i;
+  CONST CHAR8 *P = Arg;
+  BOOLEAN HasNum = FALSE;
+  UINT16 PrevKeys;
+
+  if (P != NULL) {
+    while (*P == ' ') {
+      P++;
+    }
+    if ((*P >= '0') && (*P <= '9')) {
+      Secs = 0;
+      HasNum = TRUE;
+      while ((*P >= '0') && (*P <= '9')) {
+        Secs = Secs * 10 + (UINTN)(*P - '0');
+        if (Secs > 30) {
+          break;
+        }
+        P++;
+      }
+    }
+  }
+  if (!HasNum) {
+    Secs = 10;
+  }
+  if (Secs < 1) {
+    Secs = 1;
+  }
+  if (Secs > 30) {
+    Secs = 30;
+  }
+
+  ArmdeckGamepadInit ();
+  ArmdeckGamepadDebugString (Summary, sizeof (Summary));
+  AsciiSPrint (Line, sizeof (Line), "t=0 %a", Summary);
+  FastbootInfo (Line);
+  WaitForTransferComplete ();
+
+  PrevKeys = ArmdeckGamepadKeyState ();
+  Ticks = Secs * 100;
+  for (i = 1; i <= Ticks; i++) {
+    UINT32 Edges;
+    UINT16 Keys;
+    ArmdeckGamepadService ();
+    Edges = ArmdeckGamepadPoll ();
+    Keys = ArmdeckGamepadKeyState ();
+
+    if ((Edges != 0) || (Keys != PrevKeys)) {
+      CHAR8 Diag[2048];
+      AsciiSPrint (Line, sizeof (Line), "keys=%04x edge=%08x cx=%04x",
+                   (UINT32)Keys, Edges, (UINT32)(Keys ^ PrevKeys));
+      FastbootInfo (Line);
+      WaitForTransferComplete ();
+      ArmdeckGamepadDiag (Diag, sizeof (Diag));
+      FbDiagEmit (Diag, FALSE);
+      PrevKeys = Keys;
+    }
+    if ((i % 100) == 0) {
+      ArmdeckGamepadDebugString (Summary, sizeof (Summary));
+      FastbootInfo (Summary);
+      WaitForTransferComplete ();
+    }
+    gBS->Stall (10000);
+  }
+  FastbootOkay ("armdeck watch done");
+}
+
 STATIC EFI_STATUS
 AcceptCmdTimerInit (IN UINT64 Size, IN CHAR8 *Data)
 {
@@ -4109,6 +4270,10 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
       {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
       {"oem device-info", CmdOemDevinfo},
+      {"oem armdeck-diag", CmdOemArmdeckDiag},
+      {"oem armdeck-dbg", CmdOemArmdeckDbg},
+      {"oem armdeck-gp-raw", CmdOemArmdeckGpRaw},
+      {"oem armdeck-gp-watch", CmdOemArmdeckGpWatch},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif

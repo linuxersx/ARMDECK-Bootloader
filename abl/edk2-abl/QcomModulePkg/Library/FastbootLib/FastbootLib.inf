@@ -144,6 +144,7 @@
   UefiLib
   PcdLib
   BootLib
+  IoLib
   StackCanary
   DebugLib
   UbsanLib

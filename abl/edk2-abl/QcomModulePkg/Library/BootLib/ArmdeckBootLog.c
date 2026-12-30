@@ -206,12 +206,34 @@ LogDrawHeader (
   VOID
   )
 {
+  CONST CHAR8 *Label = (mEntryLabel[0] != '\0') ? mEntryLabel : "准备启动…";
+  UINT32       TitleW;
+  UINT32       LabelW;
+  INT32        X;
+
   ArmdeckUiVGradient (0, 0, (INT32)mWidth, 128, ARMDECK_UI_HDR_TOP,
                       ARMDECK_UI_HDR_BOT, 8);
-  ArmdeckUiText (24, 16, ARMDECK_UI_PX_TITLE, ARMDECK_UI_CYAN, "正在启动");
-  ArmdeckUiText (24, 74, ARMDECK_UI_PX_BODY,
-                 (mEntryLabel[0] != '\0') ? ARMDECK_UI_TEXT : ARMDECK_UI_MUTED,
-                 (mEntryLabel[0] != '\0') ? mEntryLabel : "准备启动…");
+
+  /* Picker / Recovery 风格：居中标题 + 短强调下划线 + 居中条目名。 */
+  TitleW = ArmdeckUiTextWidth (ARMDECK_UI_PX_TITLE, "正在启动");
+  X = ((INT32)mWidth - (INT32)TitleW) / 2;
+  if (X < 24) {
+    X = 24;
+  }
+  ArmdeckUiText (X, 16, ARMDECK_UI_PX_TITLE, ARMDECK_UI_TEXT, "正在启动");
+
+  ArmdeckUiRoundRect (((INT32)mWidth - 84) / 2, 62, 84, 5, 2,
+                      ARMDECK_UI_ACCENT);
+
+  LabelW = ArmdeckUiTextWidth (ARMDECK_UI_PX_BODY, Label);
+  X = ((INT32)mWidth - (INT32)LabelW) / 2;
+  if (X < 24) {
+    X = 24;
+  }
+  ArmdeckUiText (X, 78, ARMDECK_UI_PX_BODY,
+                 (mEntryLabel[0] != '\0') ? ARMDECK_UI_TEXT
+                                           : ARMDECK_UI_MUTED,
+                 Label);
 }
 
 STATIC VOID
@@ -221,6 +243,8 @@ LogDrawFooter (
 {
   ArmdeckUiFillRect (0, (INT32)mHeight - 64, (INT32)mWidth, 64,
                      ARMDECK_UI_FTR);
+  ArmdeckUiFillRect (0, (INT32)mHeight - 64, (INT32)mWidth, 1,
+                     ARMDECK_UI_EDGE);
   ArmdeckUiText (24, (INT32)mHeight - 56, ARMDECK_UI_PX_BODY,
                  mFailMode ? ARMDECK_UI_RED : ARMDECK_UI_MUTED,
                  mFailMode ? "启动失败，3 秒后返回菜单"
@@ -270,7 +294,7 @@ LogDrawProgress (
 
   Fill = (INT32)(((UINT64)W * mProgress) / 100);
   if (Fill >= 6) {
-    ArmdeckUiRoundRect (X, mProgressY, Fill, 14, 7, ARMDECK_UI_CYAN);
+    ArmdeckUiRoundRect (X, mProgressY, Fill, 14, 7, ARMDECK_UI_ACCENT);
   }
 }
 

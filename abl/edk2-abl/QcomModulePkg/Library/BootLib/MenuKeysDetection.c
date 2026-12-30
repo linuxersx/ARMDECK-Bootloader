@@ -89,6 +89,7 @@
 #include <Library/ArmdeckRebootMenu.h>
 #include <Library/ArmdeckUninstall.h>
 #include <Library/ArmdeckBootEntries.h>
+#include <Library/ArmdeckGamepad.h>
 #include <Library/BootESP.h>
 #include <Library/Board.h>
 #include <FastbootLib/FastbootMain.h>
@@ -205,6 +206,8 @@ VOID WaitForExitKeysDetection (VOID)
     * otherwise it will do the action base on the keys detection event
     */
     while (CallbackKeyDetection && !KeyDetectExitRequested) {
+      /* 手柄 RX 高频轮询并锁存边沿：快速按下不会卡在 50ms 按键定时器之间。 */
+      ArmdeckGamepadService ();
       /* 菜单期间持续服务 fastboot USB 栈。 */
       HandleUsbEvents ();
       /* b412: USB 插拔后刷新右上角 "USB FASTBOOT" 三态。函数内部只有状态
@@ -259,8 +262,11 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
   EFI_GUID Ptype = gEfiMiscPartitionGuid;
   MemCardType CardType = UNKNOWN;
 
-  /* Clear the screen */
-  gST->ConOut->ClearScreen (gST->ConOut);
+  /* Clear the screen：主菜单行内「启动选项」下拉只叠加浮层，不能清屏，否则
+   * 会把主菜单擦成黑底。 */
+  if (Reason != ARMDECK_BOOT_OPTIONS) {
+    gST->ConOut->ClearScreen (gST->ConOut);
+  }
 
   CardType = CheckRootDeviceType ();
 
@@ -393,8 +399,8 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     StartTimer = GetTimerCountms ();
     break;
   case ARMDECK_BOOT_OPTIONS:
-    /* 主菜单「启动选项」：LK 风格列表（Android + Linux + EFI + 浏览 + 返回）。 */
-    ArmdeckBootOptionsShow (MsgInfo);
+    /* 主菜单「启动选项」：行内下拉控件，点开后在控件下方弹出小浮层（UI 预览）。 */
+    ArmdeckBootOptionsInlineOpen (MsgInfo);
     StartTimer = GetTimerCountms ();
     break;
   case ARMDECK_BOOT_PICK:
@@ -492,9 +498,14 @@ UpdateBackground (OPTION_MENU_INFO *MenuInfo,
                   UINT32 LastIndex,
                   UINT32 CurentIndex)
 {
+  extern UINT32 mArmdeckMainMenuSel;
+
   /* 防御：下标/计数若被污染越界，绝不越界读 OptionItems[]。 */
   if (MenuInfo->Info.OptionNum == 0) {
     return;
+  }
+  if (MenuInfo->Info.MenuType == DISPLAY_MENU_MORE_OPTION) {
+    mArmdeckMainMenuSel = CurentIndex;
   }
   if (LastIndex >= MenuInfo->Info.OptionNum) {
     LastIndex = 0;
@@ -518,6 +529,10 @@ MenuVolumeUpFunc (OPTION_MENU_INFO *MenuInfo)
 {
   UINT32 OptionItem = 0;
 
+  if (ArmdeckBootOptionsInlineActive ()) {
+    ArmdeckBootOptionsInlineScroll (-1);
+    return;
+  }
   if (MenuInfo->Info.MenuType == DISPLAY_MENU_ARMDECK_MODEL) {
     ArmdeckModelScroll (MenuInfo, -1);
     return;
@@ -549,6 +564,10 @@ MenuVolumeDownFunc (OPTION_MENU_INFO *MenuInfo)
 {
   UINT32 OptionItem = 0;
 
+  if (ArmdeckBootOptionsInlineActive ()) {
+    ArmdeckBootOptionsInlineScroll (1);
+    return;
+  }
   if (MenuInfo->Info.MenuType == DISPLAY_MENU_ARMDECK_MODEL) {
     ArmdeckModelScroll (MenuInfo, 1);
     return;
@@ -581,6 +600,20 @@ PowerKeyFunc (OPTION_MENU_INFO *MenuInfo)
   UINT32 OptionIndex = MenuInfo->Info.OptionIndex;
   UINT32 OptionItem = 0;
   STATIC BOOLEAN IsRefresh;
+
+  /* 主菜单行内「启动选项」下拉浮层：确认只做选中/收起（UI 预览）。 */
+  if (ArmdeckBootOptionsInlineActive ()) {
+    (VOID)ArmdeckBootOptionsInlineConfirm (MenuInfo);
+    return;
+  }
+
+  /* 启动选项页当前是下拉 UI 预览：确认只做展开/收起/选中，不启动系统；
+   * 「返回主菜单」条目仍交给原有 ARMDECK_BACK 分支处理。 */
+  if (MenuInfo->Info.MenuType == DISPLAY_MENU_ARMDECK_BOOT_OPTIONS) {
+    if (ArmdeckBootOptionsUiConfirm (MenuInfo)) {
+      return;
+    }
+  }
 
   switch (MenuInfo->Info.MenuType) {
   case DISPLAY_MENU_YELLOW:
@@ -755,6 +788,32 @@ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
   /* 已请求退出菜单：等主循环（应用上下文）收尾，这里不再读键/再触发动作。 */
   if (KeyDetectExitRequested) {
     return;
+  }
+
+  /* 手柄输入：与音量/电源键并行轮询，D-pad 上下、A 确认、B 返回。 */
+  if (MenuInfo != NULL) {
+    UINT32 Gp = ArmdeckGamepadPoll ();
+
+    if (Gp != 0) {
+      if ((Gp & ARMDECK_GP_UP) && !(Gp & ARMDECK_GP_DOWN)) {
+        MenuVolumeUpFunc (MenuInfo);
+      } else if ((Gp & ARMDECK_GP_DOWN) && !(Gp & ARMDECK_GP_UP)) {
+        MenuVolumeDownFunc (MenuInfo);
+      }
+      if (!KeyDetectExitRequested && (Gp & ARMDECK_GP_A)) {
+        PowerKeyFunc (MenuInfo);
+      }
+      if (!KeyDetectExitRequested && (Gp & ARMDECK_GP_B)) {
+        if (ArmdeckBootOptionsInlineActive ()) {
+          ArmdeckBootOptionsInlineClose ();
+        } else if (MenuInfo->Info.MenuType != DISPLAY_MENU_MORE_OPTION) {
+          UpdateDeviceStatus (MenuInfo, ARMDECK_BACK);
+        }
+      }
+      if (KeyDetectExitRequested) {
+        return;
+      }
+    }
   }
 
   if (MenuInfo->Info.TimeoutTime > 0) {

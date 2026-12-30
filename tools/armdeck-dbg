@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""armdeck-dbg - host side interactive/batch front-end for the ABL debug backend.
+
+The bootloader exposes a generic command backend over fastboot:
+    fastboot oem armdeck-dbg <command> [args...]
+
+This tool wraps that into an adb-like CLI:
+    armdeck-dbg info
+    armdeck-dbg rd 0x0089c068 4
+    armdeck-dbg shell
+    armdeck-dbg batch cmds.txt
+
+Environment:
+    FASTBOOT   fastboot executable (default: fastboot from PATH)
+    ANDROID_SERIAL  default device serial passed with -s
+"""
+
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+
+DEFAULT_OEM = ["oem", "armdeck-dbg"]
+
+
+def fastboot_bin():
+    return os.environ.get("FASTBOOT", "fastboot")
+
+
+class Runner:
+    def __init__(self, serial=None, raw=False, verbose=False, timeout=30.0):
+        self.serial = serial or os.environ.get("ANDROID_SERIAL")
+        self.raw = raw
+        self.verbose = verbose
+        self.timeout = timeout
+
+    def run(self, line):
+        line = line.strip()
+        if not line:
+            return 0
+        cmd = [fastboot_bin()]
+        if self.serial:
+            cmd += ["-s", self.serial]
+        cmd += DEFAULT_OEM + [line]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout,
+            )
+        except FileNotFoundError:
+            print("armdeck-dbg: fastboot not found (set FASTBOOT)", file=sys.stderr)
+            return 127
+        except subprocess.TimeoutExpired:
+            print(f"armdeck-dbg: timeout running: {line}", file=sys.stderr)
+            return 124
+
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if self.raw:
+            sys.stdout.write(out)
+            sys.stdout.flush()
+            return proc.returncode
+
+        failed = proc.returncode != 0
+        prefix = "(bootloader) "
+        for raw_line in out.splitlines():
+            if raw_line.startswith(prefix):
+                print(raw_line[len(prefix):])
+            elif raw_line.startswith("FAILED"):
+                print(raw_line, file=sys.stderr)
+                failed = True
+            elif raw_line.startswith("< waiting for any device"):
+                print(raw_line, file=sys.stderr)
+            elif self.verbose and raw_line.startswith(("OKAY", "Finished", "Sending", "Writing")):
+                print(raw_line, file=sys.stderr)
+        return 1 if failed else proc.returncode
+
+
+def interactive(runner):
+    print("armdeck-dbg shell: type 'help' for bootloader commands, ':quit' to exit")
+    while True:
+        try:
+            line = input("armdeck> ")
+        except EOFError:
+            print()
+            break
+        except KeyboardInterrupt:
+            print()
+            continue
+        s = line.strip()
+        if not s:
+            continue
+        if s in (":quit", ":exit", "quit", "exit"):
+            if s.startswith(":") or s in ("quit", "exit"):
+                # 'exit'/'quit' are not bootloader commands; treat as local exit
+                break
+        if s == ":help":
+            print(__doc__)
+            continue
+        if s.startswith("!"):
+            subprocess.run(s[1:], shell=True)
+            continue
+        rc = runner.run(s)
+        if rc not in (0, None):
+            print(f"[exit {rc}]", file=sys.stderr)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        description="ABL fastboot debug backend front-end (adb-like)",
+        epilog="Run without arguments or with 'shell' for interactive mode.",
+    )
+    ap.add_argument("-s", "--serial", help="device serial (or ANDROID_SERIAL)")
+    ap.add_argument("--raw", action="store_true", help="print raw fastboot output")
+    ap.add_argument("-v", "--verbose", action="store_true", help="keep fastboot status lines on stderr")
+    ap.add_argument("--timeout", type=float, default=30.0, help="per-command timeout seconds")
+    ap.add_argument("cmd", nargs=argparse.REMAINDER, help="debug command, or shell / batch <file>")
+    args = ap.parse_args(argv)
+    runner = Runner(args.serial, args.raw, args.verbose, args.timeout)
+
+    cmd = list(args.cmd)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+
+    if not cmd:
+        if sys.stdin.isatty():
+            interactive(runner)
+            return 0
+        return batch(runner, sys.stdin)
+
+    if cmd[0] == "shell":
+        interactive(runner)
+        return 0
+
+    if cmd[0] == "batch":
+        if len(cmd) < 2:
+            print("armdeck-dbg: batch needs a file (or '-')", file=sys.stderr)
+            return 2
+        if cmd[1] == "-":
+            return batch(runner, sys.stdin)
+        with open(cmd[1], "r", encoding="utf-8") as f:
+            return batch(runner, f)
+
+    # One-shot command: preserve quoted arguments as provided
+    return runner.run(" ".join(cmd))
+
+
+def batch(runner, stream):
+    rc = 0
+    for lineno, line in enumerate(stream, 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("echo "):
+            print(shlex.split(s, posix=True)[1] if len(shlex.split(s)) > 1 else "")
+            continue
+        print(f"# {s}")
+        r = runner.run(s)
+        if r not in (0, None):
+            rc = r
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

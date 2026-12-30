@@ -28,6 +28,14 @@ ArmdeckModelServiceRepaint (VOID);
 VOID
 ArmdeckModelGetSelected (CHAR8 *Out, UINTN Size);
 
+/* 只读 NV（不触发 misc/块设备探测），供高频/菜单早期路径使用。 */
+VOID
+ArmdeckModelGetSelectedNv (CHAR8 *Out, UINTN Size);
+
+/* 自动探测：扫描原厂 init_boot_a 里的 model=/fingerprint 项目名并映射到机型。 */
+BOOLEAN
+ArmdeckModelDetectInternal (OUT CHAR8 *Out, IN UINTN Size);
+
 /* 清掉"当前有效机型"的全部来源：本 ABL 的 ArmdeckModel NV，以及 boot 链回退
    消费的 OpenABL 原生 ModelSelection（两个 GUID），并清内存选中态。供「还原
    ABL 为默认状态」调用，保证还原后启动链不再按旧机型挑 DTB。 */

@@ -27,6 +27,35 @@ typedef struct {
 
 STATIC ARMDECK_FATFS_DRIVE  mFatFsDrive[FF_VOLUMES];
 
+/*
+ * 顺序读缓存：FatFs 上层按扇区读取大文件（Image.gz / initramfs.gz）时，每次
+ * 只请求一个 4K 卷扇区；在 UFS + FatFs 组合下会变成上万次同步 ReadBlocks。
+ * 缓存一次预读 256KB 连续数据，后续顺序请求直接命中，显著缩短 ABL 加载时间。
+ * Sequential read cache: FatFs requests one 4K sector at a time; prefetch a
+ * 256KB contiguous window so image reads become large ReadBlocks calls.
+ */
+#define ARMDECK_FATFS_CACHE_BYTES  (256U * 1024U)
+
+typedef struct {
+  BOOLEAN                    Valid;
+  UINT8                      Drive;
+  UINT64                     Offset;
+  UINT32                     Bytes;
+  UINT8                      Buf[ARMDECK_FATFS_CACHE_BYTES];
+} ARMDECK_FATFS_READ_CACHE;
+
+STATIC ARMDECK_FATFS_READ_CACHE  mFatFsReadCache;
+
+STATIC VOID
+ArmdeckFatFsReadCacheInvalidate (
+  VOID
+  )
+{
+  mFatFsReadCache.Valid  = FALSE;
+  mFatFsReadCache.Bytes  = 0;
+  mFatFsReadCache.Offset = 0;
+}
+
 BOOLEAN
 ArmdeckFatFsAttachAt (
   IN UINT8                   Drive,
@@ -63,6 +92,11 @@ ArmdeckFatFsReadRaw (
   Skip       = (UINT32)(ByteOff % Media->BlockSize);
   Blocks     = ((UINT64)Skip + Len + Media->BlockSize - 1) /
                Media->BlockSize;
+  if ((Skip == 0) && ((Len % Media->BlockSize) == 0)) {
+    Status = Bio->ReadBlocks (Bio, Media->MediaId, (EFI_LBA)FirstBlock,
+                              Len, Dst);
+    return !EFI_ERROR (Status);
+  }
   Buf = AllocatePool ((UINTN)(Blocks * Media->BlockSize));
   if (Buf == NULL) {
     return FALSE;
@@ -132,6 +166,7 @@ ArmdeckFatFsAttachAt (
     return FALSE;
   }
 
+  ArmdeckFatFsReadCacheInvalidate ();
   mFatFsDrive[Drive].Bio        = Bio;
   mFatFsDrive[Drive].BaseLba    = BaseLba;
   mFatFsDrive[Drive].SectorSize = ArmdeckFatFsProbeSectorSize (Bio, BaseLba);
@@ -145,6 +180,7 @@ ArmdeckFatFsDetach (
   )
 {
   if (Drive < FF_VOLUMES) {
+    ArmdeckFatFsReadCacheInvalidate ();
     mFatFsDrive[Drive].Bio        = NULL;
     mFatFsDrive[Drive].BaseLba    = 0;
     mFatFsDrive[Drive].SectorSize = 512;
@@ -162,6 +198,59 @@ ArmdeckFatFsBio (
   }
 
   return mFatFsDrive[pdrv].Bio;
+}
+
+STATIC BOOLEAN
+ArmdeckFatFsReadCacheRead (
+  IN  BYTE    pdrv,
+  IN  UINT64  ByteOff,
+  OUT VOID    *Dst,
+  IN  UINTN   Len
+  )
+{
+  EFI_BLOCK_IO_PROTOCOL  *Bio;
+  UINT64                  TotalBytes;
+  UINT64                  Avail;
+  UINTN                   Fill;
+
+  Bio = ArmdeckFatFsBio (pdrv);
+  if ((Bio == NULL) || (Bio->Media == NULL) || (Dst == NULL) || (Len == 0) ||
+      (Len > ARMDECK_FATFS_CACHE_BYTES)) {
+    return FALSE;
+  }
+
+  if (mFatFsReadCache.Valid &&
+      (mFatFsReadCache.Drive == (UINT8)pdrv) &&
+      (ByteOff >= mFatFsReadCache.Offset) &&
+      ((ByteOff + Len) <=
+       (mFatFsReadCache.Offset + mFatFsReadCache.Bytes))) {
+    CopyMem (Dst, mFatFsReadCache.Buf +
+             (UINTN)(ByteOff - mFatFsReadCache.Offset), Len);
+    return TRUE;
+  }
+
+  TotalBytes = ((UINT64)Bio->Media->LastBlock + 1) * Bio->Media->BlockSize;
+  if (ByteOff >= TotalBytes) {
+    return FALSE;
+  }
+  Avail = TotalBytes - ByteOff;
+  Fill  = (Avail < ARMDECK_FATFS_CACHE_BYTES)
+              ? (UINTN)Avail
+              : ARMDECK_FATFS_CACHE_BYTES;
+  if (Fill < Len) {
+    return FALSE;
+  }
+
+  if (!ArmdeckFatFsReadRaw (Bio, ByteOff, mFatFsReadCache.Buf, Fill)) {
+    mFatFsReadCache.Valid = FALSE;
+    return FALSE;
+  }
+  mFatFsReadCache.Valid  = TRUE;
+  mFatFsReadCache.Drive  = (UINT8)pdrv;
+  mFatFsReadCache.Offset = ByteOff;
+  mFatFsReadCache.Bytes  = (UINT32)Fill;
+  CopyMem (Dst, mFatFsReadCache.Buf, Len);
+  return TRUE;
 }
 
 /* 以 512 字节为单位做一次读/写；设备块大小不是 512 时用对齐缓冲中转。 */
@@ -206,6 +295,13 @@ ArmdeckFatFsTransfer (
   Bytes  = (UINT64)Count * SectorSize;
   if (Bytes == 0) {
     return RES_OK;
+  }
+  if (Write) {
+    ArmdeckFatFsReadCacheInvalidate ();
+  } else if (Bytes <= ARMDECK_FATFS_CACHE_BYTES) {
+    if (ArmdeckFatFsReadCacheRead (pdrv, Offset, Buff, (UINTN)Bytes)) {
+      return RES_OK;
+    }
   }
 
   FirstBlock = Offset / Media->BlockSize;

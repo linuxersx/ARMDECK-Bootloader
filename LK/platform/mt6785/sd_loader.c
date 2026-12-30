@@ -1210,6 +1210,7 @@ static int sd_pick_entry(void)
 	const char *bodies[SD_ENTRY_MAX + 3];
 	int n = sd_entry_count;
 	int sel = 0;
+	int expanded = 1;
 	int i;
 	int idx_browse;
 	int idx_back;
@@ -1225,8 +1226,8 @@ static int sd_pick_entry(void)
 	labels[n + 1] = "浏览分区文件";
 	bodies[n + 1] = "先选 FAT 分区（TF 卡或内部），再浏览并直接引导 boot.img / KERNEL";
 	idx_browse = n + 1;
-	labels[n + 2] = "返回主菜单";
-	bodies[n + 2] = "返回上一级菜单";
+	labels[n + 2] = "关闭";
+	bodies[n + 2] = "关闭下拉菜单";
 	idx_back = n + 2;
 	n += 3;
 
@@ -1236,30 +1237,36 @@ static int sd_pick_entry(void)
 		note = "选中后按确认启动";
 	else
 		note = "没有自动识别到引导目录；可用「浏览分区文件」手动选 boot.img";
+	(void)note;
+	(void)idx_browse;
 
 	bm_menu_gui_pick_invalidate();
+	bm_menu_gui_dropdown_invalidate();
 	for (;;) {
 		int k;
 		int up;
 		int down;
 
-		bm_menu_gui_pick2("启动选项 (TF/内部)", "选择要启动的引导项",
-				  sd_fb_status(),
-				  "方向键/音量键 移动   A 确认   B 返回",
-				  note, labels, bodies, n, sel);
+		/* UI 预览阶段：启动选项整页改为下拉选择，确认只更新/收起，不接入启动流程。 */
+		bm_menu_gui_dropdown("启动选项 (TF/内部)", "选择要启动的引导项",
+				     sd_fb_status(),
+				     "方向键/音量键 移动   A 选择/收起   B 返回",
+				     "启动选项", labels[sel], bodies[sel], labels,
+				     n, sel, expanded);
 
 		if (sd_confirm_pressed()) {
 			while (sd_confirm_pressed())
 				mdelay(20);
-			if (sel == 0)
-				return -3;	/* Android：回到正常启动 */
-			if (sel == idx_browse)
-				return -2;	/* 打开 ESP 文件浏览 */
+			if (!expanded) {
+				expanded = 1;
+				continue;
+			}
 			if (sel == idx_back)
-				return -1;
-			if (sel <= sd_entry_count)
-				lk_sd_last_write(sd_entries[sel - 1].label);
-			return sel - 1;
+				return -1;	/* 关闭 */
+			/* TODO: 接入启动流程后，在这里处理 Android / 浏览 / 条目启动。
+			 * 当前先只做 UI：选中后收起下拉，不触发启动。 */
+			expanded = 0;
+			continue;
 		}
 		if (sd_gpio_pressed(sd_back_pin())) {
 			while (sd_gpio_pressed(sd_back_pin()))
@@ -1274,10 +1281,12 @@ static int sd_pick_entry(void)
 		       (!sd_is_konkr() && k == SD_VOLDOWN_IDX);
 
 		if (up && !down) {
-			sel = (sel + n - 1) % n;
+			if (expanded)
+				sel = (sel + n - 1) % n;
 			sd_wait_release();
 		} else if (down && !up) {
-			sel = (sel + 1) % n;
+			if (expanded)
+				sel = (sel + 1) % n;
 			sd_wait_release();
 		} else if (k >= 0) {
 			sd_wait_release();
@@ -1285,7 +1294,6 @@ static int sd_pick_entry(void)
 		mdelay(20);
 	}
 }
-
 
 
 /* ---------------- DTBO 容器（多 DTB 选一） ----------------
@@ -2195,6 +2203,24 @@ static int sd_prepare(int quiet)
 	sd_scan_entries();
 	sd_stage("15 扫描完成");
 	return 0;
+}
+
+/* 主菜单行内下拉（UI 预览）：返回扫到的引导项标签列表，不触发启动。 */
+int bm_sd_inline_labels(const char **labels, int max)
+{
+	int n = 0;
+	int i;
+
+	if (!labels || max < 3)
+		return 0;
+	labels[n++] = "Android（正常启动）";
+	if (sd_prepare(1) == 0) {
+		for (i = 0; i < sd_entry_count && n < max - 2; i++)
+			labels[n++] = sd_entries[i].label;
+	}
+	labels[n++] = "浏览分区文件";
+	labels[n++] = "关闭";
+	return n;
 }
 
 /*

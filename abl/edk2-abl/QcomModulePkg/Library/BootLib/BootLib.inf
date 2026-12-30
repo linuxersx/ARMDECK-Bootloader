@@ -145,6 +145,8 @@
 	ArmdeckFatCache.c
 	ArmdeckCmdline.c
 	ArmdeckDisplay.c
+	ArmdeckGamepad.c
+	ArmdeckDebug.c
 
 [Packages]
 	ArmPkg/ArmPkg.dec
@@ -229,6 +231,7 @@
 	gEfiPlatformInfoProtocolGuid
 	gEfiChipInfoProtocolGuid
 	gQcomPmicVersionProtocolGuid
+	gQtiHSUartProtocolGuid
 	gEfiMemCardInfoProtocolGuid
 	gEfiPrint2ProtocolGuid
 	gEfiPartitionRecordGuid

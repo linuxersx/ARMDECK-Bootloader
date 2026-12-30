@@ -112,4 +112,25 @@ UiRenderPick2 (const char *title, const char *subtitle, const char *status,
                const char *footer, const char *note, const char *const *labels,
                const char *const *bodies, int count, int sel);
 
+/**
+  Picker / Recovery 风格的整页下拉选择器：
+  顶部选择框（selector_label ▾ selected）+ 展开时下方圆角列表；收起时显示 desc。
+  仅负责 UI，不执行任何选择/启动动作。
+**/
+void
+UiRenderDropdown (const char *title, const char *subtitle, const char *status,
+                  const char *footer, const char *selector_label,
+                  const char *selected, const char *desc,
+                  const char *const *labels, int count, int sel, int expanded);
+
+void
+UiRenderDropdownInvalidate (void);
+
+/* 主菜单行内下拉浮层：锚定在当前高亮行的右侧值框下方。 */
+void
+UiRenderInlinePopup (const char *const *labels, int count, int sel,
+                     int redraw_all);
+void
+UiRenderInlinePopupInvalidate (void);
+
 #endif /* UI_RENDER_H */

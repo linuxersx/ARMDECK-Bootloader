@@ -116,6 +116,17 @@ STATIC UINT32           mBeVisible;
 STATIC UINT32           mBeLastTop;
 STATIC UINT32           mBeLastSel;
 STATIC BOOLEAN          mBeScanned;
+STATIC BOOLEAN          mBeExpanded;
+STATIC CHAR8            mBeLabelText[BE_VISIBLE_MAX][BE_LABEL_LEN];
+STATIC CONST CHAR8     *mBeLabelPtrs[BE_VISIBLE_MAX];
+STATIC UINT32           mBeLabelAccents[BE_VISIBLE_MAX];
+STATIC CHAR8            mBeSelectedText[BE_LABEL_LEN];
+STATIC BOOLEAN          mBeInlineActive;
+STATIC UINT32           mBeInlineSel;
+STATIC CHAR8            mBeInlinePreview[BE_LABEL_LEN];
+STATIC CHAR8            mBeInlineText[BE_MAX_ENTRIES][BE_LABEL_LEN];
+STATIC CONST CHAR8     *mBeInlinePtrs[BE_MAX_ENTRIES];
+STATIC CHAR8            mBeLastLabelBuf[128];
 
 STATIC BE_LAST_RECORD   mLast;
 STATIC BOOLEAN          mLastLoaded;
@@ -600,12 +611,14 @@ BeScanPartVolumes (
 
 STATIC VOID
 BeEnsureVolumes (
-  VOID
+  IN BOOLEAN  IncludeSd
   )
 {
   if (mBeVolCount == 0) {
-    mSdBringUpTries = 30;
-    (VOID)ArmdeckSdBringUp ();
+    if (IncludeSd) {
+      mSdBringUpTries = 30;
+      (VOID)ArmdeckSdBringUp ();
+    }
 
     /* b475: 先走 A2（整盘 BlockIo → 自己的 GPT/MBR → FatFs）。它不依赖固件
      * 的分区/文件系统驱动，也不会和 A1 撞成两份；只有它一个卷都没找到时，
@@ -946,7 +959,8 @@ BeScanEntries (
     return;
   }
 
-  BeEnsureVolumes ();
+  /* 卷枚举由 ArmdeckBootOptionsPrepare() 在菜单绘制前完成；这里只扫目录，
+   * 避免点击下拉时触发 ConnectController 清屏。 */
   mLinuxCount = 0;
   mEfiCount   = 0;
   ZeroMem (mLinux, sizeof (mLinux));
@@ -993,7 +1007,7 @@ BeBuildItems (
 
   ZeroMem (&mItems[mItemCount], sizeof (mItems[mItemCount]));
   mItems[mItemCount].Kind = BE_KIND_BACK;
-  AsciiStrCpyS (mItems[mItemCount].Label, BE_LABEL_LEN, "返回主菜单");
+  AsciiStrCpyS (mItems[mItemCount].Label, BE_LABEL_LEN, "关闭");
   mItemCount++;
 }
 
@@ -1125,7 +1139,8 @@ BeResolveLast (
     return EFI_NOT_FOUND;
   }
 
-  BeEnsureVolumes ();
+  /* 上次启动记录在内部 UFS/eMMC 时不需要拉起 SD；只有记录本身在 SD 上才探测 SD。 */
+  BeEnsureVolumes (mLast.VolKind == ARMDECK_BLK_SD);
   Vol = BeFindVolume (mLast.VolKind, mLast.Part);
   if (Vol == NULL) {
     AsciiStrCpyS (mLastError, sizeof (mLastError),
@@ -1210,6 +1225,25 @@ BeReadFile (
   return ArmdeckFatFsReadFile (Entry->Drive, Path, Buffer, Size);
 }
 
+STATIC EFI_STATUS
+BeGetFileSize (
+  IN  UINT8         Drive,
+  IN  CONST CHAR8   *Path,
+  OUT UINTN         *Size
+  )
+{
+  CHAR8    Full[BE_PATH_LEN + 8];
+  FILINFO  Fi;
+
+  *Size = 0;
+  AsciiSPrint (Full, sizeof (Full), "%u:%a", (UINT32)Drive, Path);
+  if ((f_stat (Full, &Fi) != FR_OK) || ((Fi.fattrib & AM_DIR) != 0)) {
+    return EFI_NOT_FOUND;
+  }
+  *Size = (UINTN)Fi.fsize;
+  return EFI_SUCCESS;
+}
+
 STATIC VOID
 BeReadCmdline (
   IN  CONST BE_ENTRY  *Entry,
@@ -1258,11 +1292,11 @@ BeBootLinux (
 {
   EFI_STATUS         Status;
   VOID              *Kernel;
-  VOID              *Initrd;
   VOID              *Dtb;
   UINTN              KernelSize;
   UINTN              InitrdSize;
   UINTN              DtbSize;
+  UINTN              ReadSize;
   VOID               *AppendDtb;
   UINTN              AppendDtbSize;
   CHAR8              Path[BE_PATH_LEN];
@@ -1270,12 +1304,10 @@ BeBootLinux (
   UINTN              ImageSize;
   UINTN              Offset;
   boot_img_hdr      *Hdr;
-  struct boot_img_hdr_v1 *Hdr1;
-  struct boot_img_hdr_v2 *Hdr2;
 
   Kernel        = NULL;
-  Initrd        = NULL;
   Dtb           = NULL;
+  Image         = NULL;
   KernelSize    = 0;
   InitrdSize    = 0;
   DtbSize       = 0;
@@ -1288,36 +1320,48 @@ BeBootLinux (
                            : "正在加载 Linux...");
   ArmdeckBootLogProgress (10, NULL);
 
-  AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Kernel);
-  Status = BeReadFile (Entry, Path, &Kernel, &KernelSize);
-  if (EFI_ERROR (Status) || (Kernel == NULL)) {
-    AsciiSPrint (mLastError, sizeof (mLastError), "读取内核失败: %a", Path);
-    return EFI_LOAD_ERROR;
+  if (Entry->Kind == BE_KIND_BOOTIMG) {
+    AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Kernel);
+    Status = BeReadFile (Entry, Path, &Kernel, &KernelSize);
+    if (EFI_ERROR (Status) || (Kernel == NULL)) {
+      AsciiSPrint (mLastError, sizeof (mLastError), "读取内核失败: %a", Path);
+      return EFI_LOAD_ERROR;
+    }
+
+    ArmdeckBootLogProgress (30, "正在准备启动参数...");
+
+    ArmdeckBootLogProgress (55, "正在准备 DTB...");
+    Status = EFI_NOT_FOUND;
+    if (mBeVol[Entry->Vol].Handle != NULL) {
+      Status = ArmdeckInstallMatchingFdt (mBeVol[Entry->Vol].Handle);
+    }
+    if (EFI_ERROR (Status)) {
+      AsciiSPrint (mLastError, sizeof (mLastError),
+                   "没有匹配 DTB（请先在主菜单选择机型）");
+      ArmdeckLog ("[ABL] bootopt: no matching DTB\n");
+      FreePool (Kernel);
+      return EFI_NOT_FOUND;
+    }
+
+    ArmdeckBootLogProgress (75, "正在启动 KERNEL...");
+    ArmdeckBootLogProgress (90, "正在启动 KERNEL...");
+    if (mBePreJumpHook != NULL) {
+      mBePreJumpHook ();
+    }
+    Status = ArmdeckBootKernelBuffer (Kernel, KernelSize,
+                                      mBeVol[Entry->Vol].Handle);
+    FreePool (Kernel);
+    if (EFI_ERROR (Status)) {
+      AsciiSPrint (mLastError, sizeof (mLastError),
+                   "KERNEL 启动失败: %r", Status);
+    }
+    return Status;
   }
 
-  ArmdeckBootLogProgress (30,
-                          (Entry->Kind == BE_KIND_BOOTIMG)
-                              ? "正在准备启动参数..."
-                              : "正在读取 initramfs...");
-
-  if (Entry->Kind == BE_KIND_LINUX) {
-    if (Entry->Initrd[0] != '\0') {
-      AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Initrd);
-      if (!EFI_ERROR (BeReadFile (Entry, Path, &Initrd, &InitrdSize))) {
-        DEBUG ((EFI_D_ERROR, "[ABL] bootopt: initrd %a %u bytes\n",
-                Entry->Initrd, (UINT32)InitrdSize));
-      }
-    }
-    if (Entry->Dtb[0] != '\0') {
-      AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Dtb);
-      if (!EFI_ERROR (BeReadFile (Entry, Path, &Dtb, &DtbSize))) {
-        DEBUG ((EFI_D_ERROR, "[ABL] bootopt: dtb %a %u bytes\n",
-                Entry->Dtb, (UINT32)DtbSize));
-      }
-    }
-  }
-
-  ArmdeckBootLogProgress (55, "正在准备 DTB...");
+  /* Linux 直启：先准备 DTB，然后一次性分配最终 Android boot image，
+   * 把 Image.gz / initramfs.gz 直接读进最终偏移，避免旧的“三个临时缓冲 +
+   * 45MB boot image + CopyMem”路径。 */
+  ArmdeckBootLogProgress (15, "正在准备 DTB...");
 
   /* 先按原流程扫描 \boot\grub\*.dtb；没有再用条目目录里的 DTB/容器。
    * b470: 自研枚举的卷没有固件句柄，直接走容器 DTB。 */
@@ -1325,19 +1369,19 @@ BeBootLinux (
   if (mBeVol[Entry->Vol].Handle != NULL) {
     Status = ArmdeckInstallMatchingFdt (mBeVol[Entry->Vol].Handle);
   }
-  if (EFI_ERROR (Status) && (Dtb != NULL) && (DtbSize >= 0x28)) {
-    Status = ArmdeckInstallMatchingFdtFromBuffer (Dtb, DtbSize);
+  if (EFI_ERROR (Status) && (Entry->Dtb[0] != '\0')) {
+    AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Dtb);
+    if (!EFI_ERROR (BeReadFile (Entry, Path, &Dtb, &DtbSize)) &&
+        (Dtb != NULL) && (DtbSize >= 0x28)) {
+      DEBUG ((EFI_D_ERROR, "[ABL] bootopt: dtb %a %u bytes\n",
+              Entry->Dtb, (UINT32)DtbSize));
+      Status = ArmdeckInstallMatchingFdtFromBuffer (Dtb, DtbSize);
+    }
   }
   if (EFI_ERROR (Status)) {
     AsciiSPrint (mLastError, sizeof (mLastError),
                  "没有匹配 DTB（请先在主菜单选择机型）");
     ArmdeckLog ("[ABL] bootopt: no matching DTB\n");
-    if (Kernel != NULL) {
-      FreePool (Kernel);
-    }
-    if (Initrd != NULL) {
-      FreePool (Initrd);
-    }
     if (Dtb != NULL) {
       FreePool (Dtb);
     }
@@ -1353,25 +1397,31 @@ BeBootLinux (
     AppendDtb     = Dtb;
     AppendDtbSize = DtbSize;
   }
-
-  ArmdeckBootLogProgress (75,
-                          (Entry->Kind == BE_KIND_BOOTIMG)
-                              ? "正在启动 KERNEL..."
-                              : "正在组装启动镜像...");
-
-  if (Entry->Kind == BE_KIND_BOOTIMG) {
-    ArmdeckBootLogProgress (90, "正在启动 KERNEL...");
-    if (mBePreJumpHook != NULL) {
-      mBePreJumpHook ();
+  if ((AppendDtb == NULL) || (AppendDtbSize < 0x28)) {
+    AsciiSPrint (mLastError, sizeof (mLastError), "DTB 无效");
+    if (Dtb != NULL) {
+      FreePool (Dtb);
     }
-    Status = ArmdeckBootKernelBuffer (Kernel, KernelSize,
-                                      mBeVol[Entry->Vol].Handle);
-    FreePool (Kernel);
+    return EFI_NOT_FOUND;
+  }
+
+  /* 自动启动记录只保存路径，不保存文件大小；每次启动都从 FAT 取实际大小。 */
+  AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Kernel);
+  Status = BeGetFileSize (Entry->Drive, Path, &KernelSize);
+  if (EFI_ERROR (Status) || (KernelSize == 0)) {
+    AsciiSPrint (mLastError, sizeof (mLastError), "内核文件无效");
+    if (Dtb != NULL) {
+      FreePool (Dtb);
+    }
+    return EFI_LOAD_ERROR;
+  }
+  InitrdSize = 0;
+  if (Entry->Initrd[0] != '\0') {
+    AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Initrd);
+    Status = BeGetFileSize (Entry->Drive, Path, &InitrdSize);
     if (EFI_ERROR (Status)) {
-      AsciiSPrint (mLastError, sizeof (mLastError),
-                   "KERNEL 启动失败: %r", Status);
+      InitrdSize = 0;
     }
-    return Status;
   }
 
   /* 和 ROCKNIX 的 /KERNEL 一样用 v0：DTB 直接 append 在 kernel 段尾部。
@@ -1382,14 +1432,50 @@ BeBootLinux (
               ALIGN_VALUE (InitrdSize, 2048);
   Image = AllocateZeroPool (ImageSize);
   if (Image == NULL) {
-    FreePool (Kernel);
-    if (Initrd != NULL) {
-      FreePool (Initrd);
-    }
     if (Dtb != NULL) {
       FreePool (Dtb);
     }
     return EFI_OUT_OF_RESOURCES;
+  }
+
+  ArmdeckBootLogProgress (30, "正在读取内核...");
+  AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Kernel);
+  ReadSize = 0;
+  Status = ArmdeckFatFsReadFileTo (Entry->Drive, Path, Image + 2048,
+                                   ImageSize - 2048, &ReadSize);
+  if (EFI_ERROR (Status) || (ReadSize != KernelSize)) {
+    AsciiSPrint (mLastError, sizeof (mLastError),
+                 "读取内核失败: %a (%u/%u)", Path,
+                 (UINT32)ReadSize, (UINT32)KernelSize);
+    FreePool (Image);
+    if (Dtb != NULL) {
+      FreePool (Dtb);
+    }
+    return EFI_LOAD_ERROR;
+  }
+
+  if ((AppendDtb != NULL) && (AppendDtbSize != 0)) {
+    CopyMem (Image + 2048 + KernelSize, AppendDtb, AppendDtbSize);
+  }
+  Offset = 2048 + ALIGN_VALUE (KernelSize + AppendDtbSize, 2048);
+
+  ArmdeckBootLogProgress (55, "正在读取 initramfs...");
+  if ((Entry->Initrd[0] != '\0') && (InitrdSize != 0)) {
+    AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Initrd);
+    ReadSize = 0;
+    Status = ArmdeckFatFsReadFileTo (Entry->Drive, Path, Image + Offset,
+                                     ImageSize - Offset, &ReadSize);
+    if (!EFI_ERROR (Status) && (ReadSize == InitrdSize)) {
+      DEBUG ((EFI_D_ERROR, "[ABL] bootopt: initrd %a %u bytes\n",
+              Entry->Initrd, (UINT32)ReadSize));
+    } else {
+      DEBUG ((EFI_D_ERROR,
+              "[ABL] bootopt: initrd read failed %a (%r %u/%u)\n",
+              Path, Status, (UINT32)ReadSize, (UINT32)InitrdSize));
+      InitrdSize = 0;
+    }
+  } else {
+    InitrdSize = 0;
   }
 
   Hdr = (boot_img_hdr *)Image;
@@ -1417,18 +1503,14 @@ BeBootLinux (
                    BOOT_ARGS_SIZE - 1);
   }
 
-  Offset = 2048;
-  CopyMem (Image + Offset, Kernel, KernelSize);
-  if ((AppendDtb != NULL) && (AppendDtbSize != 0)) {
-    CopyMem (Image + Offset + KernelSize, AppendDtb, AppendDtbSize);
-  }
-  Offset += ALIGN_VALUE (KernelSize + AppendDtbSize, 2048);
-  if (InitrdSize != 0) {
-    CopyMem (Image + Offset, Initrd, InitrdSize);
-  }
-
   ArmdeckLog ("[ABL] bootopt: boot linux %a k=%u r=%u d=%u\n", Entry->Label,
               (UINT32)KernelSize, (UINT32)InitrdSize, (UINT32)DtbSize);
+
+  ArmdeckBootLogProgress (75, "正在组装启动镜像...");
+  if (Dtb != NULL) {
+    FreePool (Dtb);
+    Dtb = NULL;
+  }
 
   ArmdeckBootLogProgress (95, "正在启动 Linux...");
   if (mBePreJumpHook != NULL) {
@@ -1441,13 +1523,6 @@ BeBootLinux (
                  "Linux 启动失败: %r", Status);
   }
   FreePool (Image);
-  FreePool (Kernel);
-  if (Initrd != NULL) {
-    FreePool (Initrd);
-  }
-  if (Dtb != NULL) {
-    FreePool (Dtb);
-  }
   return Status;
 }
 
@@ -1722,26 +1797,93 @@ BeItemDesc (
                   "先选 FAT 分区，再浏览目录，直接引导 boot.img / 内核 / .EFI。");
     break;
   default:
-    AsciiStrCpyS (Desc, DescSize, "返回主菜单。");
+    AsciiStrCpyS (Desc, DescSize, "关闭下拉菜单。");
     break;
   }
 }
+STATIC VOID
+BeFillDropdownCfg (
+  OUT ARMDECK_UI_DROPDOWN  *Cfg,
+  OUT CHAR8                *Desc,
+  IN  UINTN                 DescSize
+  )
+{
+  BOOLEAN En = ArmdeckMenuLangIsEnglish ();
+  UINT32  i;
+  UINT32  Shown;
+  CHAR8   Title[96];
+
+  if (Cfg == NULL) {
+    return;
+  }
+  if (Desc != NULL) {
+    Desc[0] = '\0';
+  }
+  if (mBePick < mBeTop) {
+    mBeTop = mBePick;
+  }
+  if ((mBeVisible == 0) || (mBePick >= mBeTop + mBeVisible)) {
+    mBeTop = (mBePick >= mBeVisible) ? (mBePick - mBeVisible + 1) : 0;
+  }
+  if ((mBeTop > 0) && (mBeTop + mBeVisible > mItemCount)) {
+    mBeTop = (mItemCount > mBeVisible) ? (mItemCount - mBeVisible) : 0;
+  }
+  Shown = mItemCount - mBeTop;
+  if (Shown > mBeVisible) {
+    Shown = mBeVisible;
+  }
+  if (Shown > BE_VISIBLE_MAX) {
+    Shown = BE_VISIBLE_MAX;
+  }
+
+  for (i = 0; i < Shown; i++) {
+    BE_ENTRY *E = &mItems[mBeTop + i];
+
+    ArmdeckUiTextClean (E->Label, mBeLabelText[i], BE_LABEL_LEN, TRUE, FALSE);
+    mBeLabelPtrs[i]    = mBeLabelText[i];
+    mBeLabelAccents[i] = ArmdeckUiAccent (BeItemColor (E->Kind));
+  }
+  ArmdeckUiTextClean (mItems[mBePick].Label, mBeSelectedText, BE_LABEL_LEN,
+                      TRUE, FALSE);
+  if (Desc != NULL) {
+    BeItemDesc (&mItems[mBePick], Desc, DescSize);
+  }
+  AsciiSPrint (Title, sizeof (Title), En ? "Boot Options (TF/Internal)"
+                                         : "启动选项 (TF/内部)");
+
+  ZeroMem (Cfg, sizeof (*Cfg));
+  Cfg->Title         = Title;
+  Cfg->Subtitle      = En ? "Select a boot entry" : "选择要启动的引导项";
+  Cfg->Footer        = En ? "VOL Move   POWER Select   Hold VOL+ menu"
+                          : "音量键 移动    电源键 选择    长按音量上 返回菜单";
+  Cfg->FooterRight   = NULL;
+  Cfg->SelectorLabel = En ? "Boot options" : "启动选项";
+  Cfg->SelectedText  = mBeSelectedText;
+  Cfg->SelectedDesc  = Desc;
+  Cfg->Labels        = mBeLabelPtrs;
+  Cfg->Accents       = mBeLabelAccents;
+  Cfg->Visible       = Shown;
+  Cfg->Total         = mItemCount;
+  Cfg->WindowTop     = mBeTop;
+  Cfg->Selection     = mBePick - mBeTop;
+  Cfg->Expanded      = mBeExpanded;
+  /* 拷贝标题到静态缓冲：Cfg->Title 在渲染期间必须保持有效。 */
+  {
+    STATIC CHAR8 mBeTitleBuf[96];
+
+    AsciiStrCpyS (mBeTitleBuf, sizeof (mBeTitleBuf), Title);
+    Cfg->Title = mBeTitleBuf;
+  }
+}
+
 STATIC VOID
 BePaint (
   IN OPTION_MENU_INFO  *OptionMenuInfo
   )
 {
-  STATIC MENU_MSG_INFO Menu[BE_MENU_ROWS];
-  UINT32          Rows;
-  UINT32          Visible;
-  UINT32          Shown;
-  UINT32          i;
-  ARMDECK_UI_MENU Cfg;
-  CHAR8           Desc[384];
-  CHAR8           Title[96];
-  BOOLEAN         En;
-
-  En = ArmdeckMenuLangIsEnglish ();
+  ARMDECK_UI_DROPDOWN Cfg;
+  CHAR8               Desc[384];
+  UINT32              Visible;
 
   if (mItemCount == 0) {
     BeBuildItems ();
@@ -1753,100 +1895,24 @@ BePaint (
     mBePick = 0;
   }
 
-  Visible = ArmdeckUiListCapacity (ARMDECK_UI_PX_TITLE, 0);
-  if (Visible < 3) {
-    Visible = 3;
+  Visible = ArmdeckUiDropdownCapacity (1);
+  if (Visible < 1) {
+    Visible = 1;
   }
   if (Visible > BE_VISIBLE_MAX) {
     Visible = BE_VISIBLE_MAX;
   }
-  if (mBePick < mBeTop) {
-    mBeTop = mBePick;
-  }
-  if (mBePick >= mBeTop + Visible) {
-    mBeTop = mBePick - Visible + 1;
-  }
-  Shown = mItemCount - mBeTop;
-  if (Shown > Visible) {
-    Shown = Visible;
-  }
   mBeVisible = Visible;
 
-  Rows = 0;
-  AsciiSPrint (Title, sizeof (Title), "启动选项 (TF/内部) n=%u", mBeVolCount);
-  SetMenuMsgInfo (&Menu[Rows++], Title, BIG_FACTOR, BGR_CYAN, BGR_BLACK,
-                  COMMON, 0, NOACTION);
-  SetMenuMsgInfo (&Menu[Rows++],
-                  "音量键 滚动    电源键 启动    长按音量上 返回",
-                  COMMON_FACTOR, BGR_SILVER, BGR_BLACK, COMMON, 0, NOACTION);
-  SetMenuMsgInfo (&Menu[Rows++], "____________________", COMMON_FACTOR,
-                  BGR_SILVER, BGR_BLACK, LINEATION, 0, NOACTION);
-
-  for (i = 0; i < Shown; i++) {
-    BE_ENTRY *E = &mItems[mBeTop + i];
-    SetMenuMsgInfo (&Menu[Rows++], E->Label, COMMON_FACTOR,
-                    BeItemColor (E->Kind), BGR_BLACK, OPTION_ITEM, 0,
-                    BeItemAction (E->Kind));
-  }
-
-  SetMenuMsgInfo (&Menu[Rows++], "____________________", COMMON_FACTOR,
-                  BGR_SILVER, BGR_BLACK, LINEATION, 0, NOACTION);
-
-  BeItemDesc (&mItems[mBePick], Desc, sizeof (Desc));
-
-  ZeroMem (&Cfg, sizeof (Cfg));
-  Cfg.Title       = Title;
-  Cfg.TitlePx     = ARMDECK_UI_PX_TITLE;
-  Cfg.Subtitle    = En ? "Select a boot entry" : "选择要启动的引导项";
-  Cfg.Footer      = En ? "VOL  Move    POWER  Boot"
-                       : "音量键 移动    电源键 启动";
-  Cfg.FooterRight = En ? "Hold Vol-Up: menu"
-                       : "长按音量上 返回菜单";
-  Cfg.PageDesc    = Desc;
-  Cfg.DescHeading = En ? "Info" : "说明";
-  Cfg.Selection   = mBePick - mBeTop;
-  Cfg.ListRows    = 0;
-
-  (VOID)ArmdeckUiMenuShow (OptionMenuInfo, Menu, Rows, &Cfg);
-  ArmdeckUiScrollBarFor (0, Shown, mItemCount, mBeTop);
+  BeFillDropdownCfg (&Cfg, Desc, sizeof (Desc));
+  ArmdeckUiDropdownShow (OptionMenuInfo, &Cfg);
 
   OptionMenuInfo->Info.MenuType    = DISPLAY_MENU_ARMDECK_BOOT_OPTIONS;
   OptionMenuInfo->Info.TimeoutTime = 0;
-  OptionMenuInfo->Info.OptionIndex = mBePick - mBeTop;
+  OptionMenuInfo->Info.OptionNum   = Cfg.Visible;
+  OptionMenuInfo->Info.OptionIndex = Cfg.Selection;
   mBeLastTop = mBeTop;
-  mBeLastSel = mBePick - mBeTop;
-}
-
-STATIC VOID
-BeRepaintRows (
-  VOID
-  )
-{
-  UINT32 Sel;
-  UINT32 i;
-  CHAR8  Label[MAX_MSG_SIZE];
-
-  if ((mBeVisible == 0) || (mItemCount == 0)) {
-    return;
-  }
-
-  Sel = (mBePick >= mBeTop) ? (mBePick - mBeTop) : 0;
-
-  if (mBeTop != mBeLastTop) {
-    for (i = 0; (i < mBeVisible) && ((mBeTop + i) < mItemCount); i++) {
-      BE_ENTRY *E = &mItems[mBeTop + i];
-
-      ArmdeckUiTextClean (E->Label, Label, sizeof (Label), TRUE, FALSE);
-      ArmdeckUiSetRow (i, Label, ArmdeckUiAccent (BeItemColor (E->Kind)));
-    }
-    ArmdeckUiRedrawListWindow (Sel);
-    mBeLastTop = mBeTop;
-  } else {
-    ArmdeckUiHighlightRows (mBeLastSel, Sel);
-  }
-
-  ArmdeckUiScrollBarFor (0, mBeVisible, mItemCount, mBeTop);
-  mBeLastSel = Sel;
+  mBeLastSel = Cfg.Selection;
 }
 
 EFI_STATUS
@@ -1861,10 +1927,12 @@ ArmdeckBootOptionsShow (
   ArmdeckBootLogDisable ();
   DrawUIResetDisplay ();
   BeResetVolumes ();
+  BeEnsureVolumes (TRUE);
   BeScanEntries ();
   BeBuildItems ();
-  mBeTop  = 0;
-  mBePick = 0;
+  mBeExpanded = TRUE;
+  mBeTop      = 0;
+  mBePick     = 0;
   BePaint (OptionMenuInfo);
   return EFI_SUCCESS;
 }
@@ -1875,42 +1943,238 @@ ArmdeckBootOptionsScroll (
   IN INTN               Delta
   )
 {
+  UINT32 OldPick;
+  UINT32 OldTop;
+  UINT32 OldSel;
+  UINT32 NewSel;
+  UINT32 Visible;
+
   if ((OptionMenuInfo == NULL) || (mItemCount == 0)) {
     return;
   }
+  if (!mBeExpanded) {
+    return;
+  }
+  if (Delta == 0) {
+    return;
+  }
+  if (mBePick >= mItemCount) {
+    mBePick = 0;
+  }
+  if (mBeTop > mBePick) {
+    mBeTop = mBePick;
+  }
+
+  OldPick = mBePick;
+  OldTop  = mBeTop;
+  OldSel  = (OldPick >= OldTop) ? (OldPick - OldTop) : 0;
 
   if (Delta < 0) {
     mBePick = (mBePick == 0) ? (mItemCount - 1) : (mBePick - 1);
-  } else if (Delta > 0) {
-    mBePick = (mBePick + 1) % mItemCount;
   } else {
-    return;
+    mBePick = (mBePick + 1) % mItemCount;
   }
 
-  if (mBeVisible == 0) {
-    BePaint (OptionMenuInfo);
-    return;
+  Visible = ArmdeckUiDropdownCapacity (1);
+  if (Visible < 1) {
+    Visible = 1;
   }
+  if (Visible > BE_VISIBLE_MAX) {
+    Visible = BE_VISIBLE_MAX;
+  }
+  mBeVisible = Visible;
 
   if (mBePick < mBeTop) {
     mBeTop = mBePick;
   }
-  if (mBePick >= (mBeTop + mBeVisible)) {
-    mBeTop = mBePick - mBeVisible + 1;
+  if (mBePick >= mBeTop + Visible) {
+    mBeTop = mBePick - Visible + 1;
+  }
+  if ((mBeTop > 0) && (mBeTop + Visible > mItemCount)) {
+    mBeTop = (mItemCount > Visible) ? (mItemCount - Visible) : 0;
   }
 
-  OptionMenuInfo->Info.OptionIndex = mBePick - mBeTop;
+  NewSel = mBePick - mBeTop;
+  OptionMenuInfo->Info.OptionIndex = NewSel;
 
-  /* 与「浏览 ESP」同一条增量刷新路径：同窗口只重画旧/新两行，跨窗口只重画
-   * 可见列表窗口 + 滚动条，不重画 header。说明卡单独更新当前条目明细。 */
-  BeRepaintRows ();
+  if (mBeTop != OldTop) {
+    ARMDECK_UI_DROPDOWN Cfg;
+    CHAR8               Desc[384];
 
-  {
-    CHAR8 Desc[384];
-
-    BeItemDesc (&mItems[mBePick], Desc, sizeof (Desc));
-    ArmdeckUiShowDesc (Desc);
+    BeFillDropdownCfg (&Cfg, Desc, sizeof (Desc));
+    ArmdeckUiDropdownRedrawList (&Cfg);
+  } else {
+    ArmdeckUiTextClean (mItems[mBePick].Label, mBeSelectedText, BE_LABEL_LEN,
+                        TRUE, FALSE);
+    ArmdeckUiDropdownHighlight (OldSel, NewSel, mBeSelectedText);
   }
+  mBeLastTop = mBeTop;
+  mBeLastSel = NewSel;
+}
+
+BOOLEAN
+ArmdeckBootOptionsUiConfirm (
+  IN OPTION_MENU_INFO  *OptionMenuInfo
+  )
+{
+  if ((OptionMenuInfo == NULL) || (mItemCount == 0) ||
+      (mBePick >= mItemCount)) {
+    return TRUE;
+  }
+  if (!mBeExpanded) {
+    mBeExpanded = TRUE;
+    BePaint (OptionMenuInfo);
+    return TRUE;
+  }
+  if (mItems[mBePick].Kind == BE_KIND_BACK) {
+    return FALSE; /* 沿用原有「返回主菜单」动作 */
+  }
+  /* UI 预览：选中当前条目只收起下拉，不保存 last boot、不启动内核。 */
+  mBeExpanded = FALSE;
+  BePaint (OptionMenuInfo);
+  return TRUE;
+}
+
+STATIC VOID
+BeBuildInlineLabels (
+  VOID
+  )
+{
+  UINT32 i;
+
+  for (i = 0; i < mItemCount && i < BE_MAX_ENTRIES; i++) {
+    ArmdeckUiTextClean (mItems[i].Label, mBeInlineText[i], BE_LABEL_LEN,
+                        TRUE, FALSE);
+    mBeInlinePtrs[i] = mBeInlineText[i];
+  }
+}
+
+VOID
+ArmdeckBootOptionsPrepare (
+  VOID
+  )
+{
+  /* 只预枚举卷（主菜单绘制前做，避免点击下拉时 ConnectController 清屏），
+   * 目录扫描和条目构建留给下拉打开时显示“扫描中...”阶段。 */
+  if (mBeVolCount != 0) {
+    return;
+  }
+  BeResetVolumes ();
+  BeEnsureVolumes (TRUE);
+}
+
+BOOLEAN
+ArmdeckBootOptionsInlineActive (
+  VOID
+  )
+{
+  return mBeInlineActive;
+}
+
+VOID
+ArmdeckBootOptionsInlineOpen (
+  IN OPTION_MENU_INFO  *OptionMenuInfo
+  )
+{
+  (VOID)OptionMenuInfo;
+  if (mItemCount == 0) {
+    BOOLEAN      En = ArmdeckMenuLangIsEnglish ();
+    CONST CHAR8 *ScanLabels[1];
+    CONST CHAR8 *EmptyLabels[1];
+
+    ScanLabels[0]  = En ? "Scanning..." : "扫描中...";
+    EmptyLabels[0] = En ? "No boot entries" : "未找到启动项";
+
+    /* 先弹出“扫描中…”占位浮层；卷已在主菜单绘制前枚举好，这里只扫描目录，
+     * 不会再触发 ConnectController 清屏。 */
+    mBeInlineActive = TRUE;
+    ArmdeckUiMenuInlinePopupShow (ScanLabels, 1, 0, TRUE);
+
+    BeScanEntries ();
+    BeBuildItems ();
+    if (mItemCount == 0) {
+      ArmdeckUiMenuInlinePopupShow (EmptyLabels, 1, 0, TRUE);
+      mBeInlineActive = FALSE;
+      return;
+    }
+  }
+  BeBuildInlineLabels ();
+  if (mBePick >= mItemCount) {
+    mBePick = 0;
+  }
+  mBeInlineSel    = mBePick;
+  mBeInlineActive = TRUE;
+  ArmdeckUiMenuInlinePopupShow (mBeInlinePtrs, mItemCount, mBeInlineSel, TRUE);
+  ArmdeckLog ("[ABL] bootopt inline popup open n=%u\n", mItemCount);
+}
+
+VOID
+ArmdeckBootOptionsInlineScroll (
+  IN INTN  Delta
+  )
+{
+  if (!mBeInlineActive || (mItemCount == 0)) {
+    return;
+  }
+  if (Delta < 0) {
+    mBeInlineSel = (mBeInlineSel == 0) ? (mItemCount - 1) : (mBeInlineSel - 1);
+  } else if (Delta > 0) {
+    mBeInlineSel = (mBeInlineSel + 1) % mItemCount;
+  }
+  mBePick = mBeInlineSel;
+  ArmdeckUiMenuInlinePopupShow (mBeInlinePtrs, mItemCount, mBeInlineSel,
+                                FALSE);
+}
+
+BOOLEAN
+ArmdeckBootOptionsInlineConfirm (
+  IN OPTION_MENU_INFO  *OptionMenuInfo
+  )
+{
+  (VOID)OptionMenuInfo;
+  if (!mBeInlineActive) {
+    return FALSE;
+  }
+  mBeInlineActive = FALSE;
+  if ((mBeInlineSel < mItemCount) &&
+      (mItems[mBeInlineSel].Kind != BE_KIND_BACK)) {
+    mBePick = mBeInlineSel;
+    ArmdeckUiTextClean (mItems[mBePick].Label, mBeInlinePreview, BE_LABEL_LEN,
+                        TRUE, FALSE);
+    ArmdeckUiMenuInlinePopupClose (mBeInlinePreview);
+  } else {
+    /* 「关闭」只收起下拉浮层，不改变当前选中的启动项。 */
+    ArmdeckUiMenuInlinePopupClose (NULL);
+  }
+  (VOID)OptionMenuInfo;
+  return TRUE;
+}
+
+VOID
+ArmdeckBootOptionsInlineClose (
+  VOID
+  )
+{
+  if (!mBeInlineActive) {
+    return;
+  }
+  mBeInlineActive = FALSE;
+  ArmdeckUiMenuInlinePopupClose (NULL);
+}
+
+CONST CHAR8 *
+ArmdeckBootOptionsInlineLabel (
+  VOID
+  )
+{
+  if (mBeInlinePreview[0] != '\0') {
+    return mBeInlinePreview;
+  }
+  if (ArmdeckBootEntriesLastName (mBeLastLabelBuf,
+                                  sizeof (mBeLastLabelBuf))) {
+    return mBeLastLabelBuf;
+  }
+  return ArmdeckMenuLangIsEnglish () ? "Not configured" : "未配置";
 }
 
 VOID

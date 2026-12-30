@@ -145,7 +145,92 @@ static void
 g_card (int x, int y, int w, int h, int r)
 {
   g_round_rect (UI_EDGE, x, y, w, h, r);
-  g_round_rect (UI_PANEL, x + 2, y + 2, w - 4, h - 4, r - 2);
+  g_round_rect (UI_PANEL, x + 1, y + 1, w - 2, h - 2,
+                (r > 1) ? (r - 1) : 0);
+}
+
+/* 列表右侧为滚动条预留的内边距（与 ABL 保持一致）。 */
+static int
+g_row_right_pad (const UI_LAYOUT *L)
+{
+  int pad = L->text_pad * 3 / 4;
+
+  return (pad > 18) ? pad : 18;
+}
+
+static int
+g_round_inset (int radius, int row, int h)
+{
+  int dy;
+
+  if (radius <= 0)
+    return 0;
+  if (row < radius) {
+    dy = radius - row;
+    return radius - g_isqrt (radius * radius - dy * dy);
+  }
+  if (row >= h - radius) {
+    dy = row - (h - 1 - radius);
+    return radius - g_isqrt (radius * radius - dy * dy);
+  }
+  return 0;
+}
+
+/* 只画圆角边框环，避免整行短暂铺成聚焦色。 */
+static void
+g_round_rect_outline (uint32_t color, int x, int y, int w, int h, int r,
+                      int t)
+{
+  int i;
+  int inner_h;
+  int inner_r;
+
+  if (w <= 0 || h <= 0)
+    return;
+  if (r > w / 2)
+    r = w / 2;
+  if (r > h / 2)
+    r = h / 2;
+  if (t <= 0 || w <= 2 * t || h <= 2 * t) {
+    g_round_rect (color, x, y, w, h, r);
+    return;
+  }
+  inner_h = h - 2 * t;
+  inner_r = (r > t) ? (r - t) : 0;
+
+  for (i = 0; i < h; i++) {
+    int oi = g_round_inset (r, i, h);
+    int l  = x + oi;
+    int rt = x + w - oi;
+
+    if (l >= rt)
+      continue;
+    if (i >= t && i < h - t && inner_h > 0) {
+      int ii = t + g_round_inset (inner_r, i - t, inner_h);
+      int il = x + ii;
+      int ir = x + w - ii;
+
+      if (il > l)
+        g_rect (color, l, y + i, il - l, 1);
+      if (ir < rt)
+        g_rect (color, ir, y + i, rt - ir, 1);
+    } else {
+      g_rect (color, l, y + i, rt - l, 1);
+    }
+  }
+}
+
+/* Picker / Recovery 风格行卡片：先铺底色，再描边框环（避免切换时整行闪聚焦色）。 */
+static void
+g_row_card (int x, int y, int w, int h, int r, int selected)
+{
+  if (selected) {
+    g_round_rect (UI_ELEV, x, y, w, h, r);
+    g_round_rect_outline (UI_FOCUS, x, y, w, h, r, 2);
+  } else {
+    g_round_rect (UI_CARD, x, y, w, h, r);
+    g_round_rect_outline (UI_EDGE, x, y, w, h, r, 1);
+  }
 }
 
 /* ---- 文本 --------------------------------------------------------------- */
@@ -383,24 +468,60 @@ g_header (const UI_LAYOUT *L, const char *title, const char *subtitle,
 {
   char clipped[128];
   int  max_w;
+  int  tw;
+  int  x;
+  int  text_bottom;
+  int  under_w;
+  int  under_h;
+  int  under_y;
 
   g_vgradient (UI_HDR_TOP, UI_HDR_BOT, 0, 0, L->w, L->hdr_h, UI_HDR_BANDS);
-  g_rect (UI_CYAN, 0, L->hdr_h, L->w, UI_CYAN_LINE_H);
 
   max_w = L->w - 2 * L->margin;
-  if (status)
-    max_w -= (int)UiPortTextWidth (status, UI_PX_BODY) + L->margin;
+  if (status) {
+    int sw = (int)UiPortTextWidth (status, UI_PX_BODY);
+    if (max_w > 2 * sw + 8 * L->body_px)
+      max_w -= 2 * sw;
+  }
   if (max_w < 8 * L->body_px)
     max_w = 8 * L->body_px;
 
   g_clip (title ? title : "ARMDECK", L->title_px, max_w, clipped,
           sizeof (clipped));
-  g_text (L->margin, L->title_y, L->title_px, UI_TEXT, clipped);
+  tw = (int)UiPortTextWidth (clipped, L->title_px);
+  x  = (L->w - tw) / 2;
+  if (x < L->margin)
+    x = L->margin;
+  g_text (x, L->title_y, L->title_px, UI_TEXT, clipped);
+  text_bottom = L->title_y + L->title_px;
 
-  if (subtitle) {
-    g_clip (subtitle, UI_PX_BODY, max_w, clipped, sizeof (clipped));
-    g_text (L->margin, L->sub_y, UI_PX_BODY, UI_MUTED, clipped);
+  if (subtitle && subtitle[0]) {
+    g_clip (subtitle, UI_PX_BODY, L->w - 2 * L->margin, clipped,
+            sizeof (clipped));
+    tw = (int)UiPortTextWidth (clipped, UI_PX_BODY);
+    x  = (L->w - tw) / 2;
+    if (x < L->margin)
+      x = L->margin;
+    g_text (x, L->sub_y, UI_PX_BODY, UI_MUTED, clipped);
+    text_bottom = L->sub_y + UI_PX_BODY;
   }
+
+  under_w = L->title_px * 2;
+  if (under_w < 48)
+    under_w = 48;
+  if (under_w > L->w - 2 * L->margin)
+    under_w = L->w - 2 * L->margin;
+  under_h = L->title_px / 8;
+  if (under_h < 4)
+    under_h = 4;
+  under_y = text_bottom + 3;
+  if (under_y > L->hdr_h - under_h - 1)
+    under_y = L->hdr_h - under_h - 1;
+  if (under_y < 0)
+    under_y = 0;
+  g_round_rect (UI_ACCENT, (L->w - under_w) / 2, under_y, under_w, under_h,
+                under_h / 2);
+
   if (status)
     g_text_right (L->w - L->margin, L->status_y, UI_PX_BODY, UI_CYAN, status);
 }
@@ -411,7 +532,7 @@ g_footer (const UI_LAYOUT *L, const char *footer, const char *footer_right)
   int top = L->h - L->ftr_h;
 
   g_rect (UI_FTR, 0, top, L->w, L->ftr_h);
-  g_rect (UI_EDGE, 0, top, L->w, 2);
+  g_rect (UI_EDGE, 0, top, L->w, 1);
   if (footer)
     g_text_v (L->margin, top, L->ftr_h, UI_PX_BODY, UI_MUTED, footer);
   if (footer_right) {
@@ -434,6 +555,10 @@ g_tri (uint32_t color, int x, int y, int w, int h, int up)
     g_rect (color, x + w / 2 - half, y + i, half * 2 + 1, 1);
   }
 }
+
+static int                g_val_sel_valid;
+static int                g_val_sel_x, g_val_sel_y, g_val_sel_w, g_val_sel_h;
+static int                g_menu_lx, g_menu_ly, g_menu_lw, g_menu_lh;
 
 static void
 g_row_clear (const UI_LAYOUT *L, int slot)
@@ -460,51 +585,75 @@ g_row_paint (const UI_LAYOUT *L, const char *label, const char *value,
   if (marker < 6)
     marker = 6;
 
-  if (is_option && selected)
-    g_round_rect_grad (UI_SEL_TOP, UI_SEL_BOT, L->list_x + 6, y - gap / 2 + 1,
-                       L->list_w - 12, L->row_h + gap - 2, L->row_radius);
+  (void)gap;
+  {
+    int rx = L->list_x + 6;
+    int rw = L->list_x + L->list_w - g_row_right_pad (L) - rx;
+
+    g_row_card (rx, y, rw, L->row_h, L->row_radius,
+                is_option && selected);
+  }
 
   if (is_option) {
-    g_rect (accent ? accent : UI_CYAN, L->list_x + L->text_pad,
-            y + (L->row_h - marker) / 2, marker, marker);
+    g_round_rect (accent ? accent : UI_CYAN, L->list_x + L->text_pad,
+                  y + (L->row_h - marker) / 2, marker, marker,
+                  (marker >= 4) ? marker / 4 : 0);
     lx = L->list_x + L->text_pad + marker + L->text_pad / 2;
   } else {
     lx = L->list_x + L->text_pad;
   }
 
-  /* 右侧当前值：值 + 上下箭头，无边框（和设置项一致） */
+  /* 右侧行内下拉选择框（样式对齐设置页的 Enter 下拉框）。 */
   if (value && value[0]) {
-    char vclip[48];
-    uint32_t vfg = selected ? UI_ON_SEL : UI_MUTED;
-    int  chev_w = 18;
-    int  chev_h = 8;
-    int  gap    = 3;
-    int  vw;
-    int  vx;
-    int  cy_y;
+    char vclip[64];
+    int  right = L->list_x + L->list_w - g_row_right_pad (L) -
+                 L->text_pad / 2;
+    int  box_w = (L->list_w * 30) / 100;
+    int  box_h = L->row_h * 72 / 100;
+    int  chev_w = 12;
+    int  chev_h = 7;
+    int  bx;
+    int  by;
+    int  tx;
+    int  tw;
 
-    g_clip (value, UI_PX_LIST,
-            L->list_w - 2 * L->text_pad - chev_w - gap, vclip,
-            sizeof (vclip));
-    if (vclip[0]) {
-      vw  = (int)UiPortTextWidth (vclip, UI_PX_LIST);
-      vx  = L->list_x + L->list_w - L->text_pad - chev_w - gap - vw;
-      cy_y = y + (L->row_h - 2 * chev_h - gap) / 2;
-      g_text_v (vx, y, L->row_h, UI_PX_LIST, vfg, vclip);
-      g_tri (vfg, L->list_x + L->list_w - L->text_pad - chev_w, cy_y,
-             chev_w, chev_h, 1);
-      g_tri (vfg, L->list_x + L->list_w - L->text_pad - chev_w,
-             cy_y + chev_h + gap, chev_w, chev_h, 0);
-      reserved = vw + chev_w + gap + L->text_pad;
+    if (box_w < 200)
+      box_w = 200;
+    if (box_w > L->list_w / 2)
+      box_w = L->list_w / 2;
+    if (box_h < 50)
+      box_h = 50;
+    if (box_h > 68)
+      box_h = 68;
+    bx = right - box_w;
+    by = y + (L->row_h - box_h) / 2;
+    g_round_rect (UI_PANEL, bx, by, box_w, box_h, 8);
+    g_round_rect_outline (UI_EDGE, bx, by, box_w, box_h, 8, 1);
+    tx = bx + 10;
+    tw = box_w - 20 - chev_w - 6;
+    if (tw < 32)
+      tw = 32;
+    g_clip (value, UI_PX_LIST, tw, vclip, sizeof (vclip));
+    if (vclip[0])
+      g_text_v (tx, by, box_h, UI_PX_LIST, UI_TEXT, vclip);
+    g_tri (UI_MUTED, bx + box_w - 10 - chev_w,
+           by + (box_h - chev_h) / 2, chev_w, chev_h, 0);
+    reserved = box_w + L->text_pad;
+    if (selected) {
+      g_val_sel_valid = 1;
+      g_val_sel_x = bx;
+      g_val_sel_y = by;
+      g_val_sel_w = box_w;
+      g_val_sel_h = box_h;
     }
   }
 
-  max_w = L->list_x + L->list_w - L->text_pad - reserved - lx;
+  max_w = L->list_x + L->list_w - g_row_right_pad (L) -
+          L->text_pad / 2 - reserved - lx;
   if (max_w < 0)
     max_w = 0;
   g_clip (label, L->list_px, max_w, clipped, sizeof (clipped));
-  g_text_v (lx, y, L->row_h, L->list_px,
-            selected ? UI_ON_SEL : (is_option ? UI_TEXT : UI_MUTED), clipped);
+  g_text_v (lx, y, L->row_h, L->list_px, UI_TEXT, clipped);
 }
 
 static void
@@ -841,6 +990,10 @@ UiRenderMenuEx (const char *title, const char *subtitle, const char *status,
   if (!L.valid)
     return;
   UiRowsCollect (&page, &R);
+  g_menu_lx = L.list_x;
+  g_menu_ly = L.list_y;
+  g_menu_lw = L.list_w;
+  g_menu_lh = L.list_h;
   first = UiWindowClamp (0, L.visible, R.display_count,
                          UiRowsOptionToDisplayRow (&R, osel));
 
@@ -857,6 +1010,7 @@ UiRenderMenuEx (const char *title, const char *subtitle, const char *status,
 
   if (partial) {
     if (osel != g_sel) {
+      g_val_sel_valid = 0;
       g_desc_scroll = 0;
       int old_slot = (g_sel >= 0) ? UiRowsOptionToDisplayRow (&R, g_sel) - first
                                   : -1;
@@ -890,6 +1044,7 @@ UiRenderMenuEx (const char *title, const char *subtitle, const char *status,
       g_scrollbar (&L, first, L.visible, R.display_count);
     }
   } else {
+    g_val_sel_valid = 0;
     g_rect (UI_BG, 0, 0, L.w, L.h);
     g_header (&L, title, subtitle, status);
     g_footer (&L, footer, footer_right);
@@ -1046,17 +1201,22 @@ p_row (const UI_LAYOUT *L, int x, int cw, const char *label, int slot,
   int  gap = L->pitch - L->row_h;
   int  mh  = 14;
 
-  g_rect (UI_PANEL, x + 4, y - gap / 2, cw - 8, L->row_h + gap);
-  if (selected)
-    g_round_rect_grad (UI_SEL_TOP, UI_SEL_BOT, x + 6, y - gap / 2 + 1,
-                       cw - 12, L->row_h + gap - 2, L->row_radius);
+  (void)gap;
+  {
+    int row_w = cw - 6 - g_row_right_pad (L);
 
-  g_rect (selected ? UI_ON_SEL : UI_CYAN, x + L->text_pad,
-          y + (L->row_h - mh) / 2, mh, mh);
-  g_clip (label, UI_PX_LIST, cw - 2 * L->text_pad - mh - L->text_pad, clipped,
-          sizeof (clipped));
+    g_rect (UI_PANEL, x + 4, y - (L->pitch - L->row_h) / 2, cw - 8,
+            L->row_h + (L->pitch - L->row_h));
+    g_row_card (x + 6, y, row_w, L->row_h, L->row_radius, selected);
+
+    g_round_rect (selected ? UI_TEXT : UI_CYAN, x + L->text_pad,
+                  y + (L->row_h - mh) / 2, mh, mh, (mh >= 4) ? mh / 4 : 0);
+    g_clip (label, UI_PX_LIST,
+            row_w - 2 * L->text_pad - mh - L->text_pad / 2, clipped,
+            sizeof (clipped));
+  }
   g_text_v (x + L->text_pad + mh + L->text_pad / 2, y, L->row_h, UI_PX_LIST,
-            selected ? UI_ON_SEL : UI_TEXT, clipped);
+            UI_TEXT, clipped);
 }
 
 void
@@ -1359,7 +1519,7 @@ UiRenderProgress (const char *title, const char *subtitle, const char *status,
   g_round_rect (UI_EDGE, x, bar_y, w, bar_h, bar_h / 2);
   fill = (int)((long)w * percent / 100);
   if (fill >= bar_h) {
-    g_round_rect (UI_CYAN, x, bar_y, fill, bar_h, bar_h / 2);
+    g_round_rect (UI_ACCENT, x, bar_y, fill, bar_h, bar_h / 2);
   }
 
   g_text_v (x, bar_y + bar_h + 14, lh, UI_PX_BODY, UI_MUTED,
@@ -1529,4 +1689,549 @@ UiRenderOverlay (const char *title, const char *body)
   UiPortFrameEnd ();
 
   /* 下面是菜单，不需要让渲染层下次整页重画 */
+}
+
+
+/* ---- 整页下拉选择器（Picker / Recovery 风格） ---------------------------- */
+
+typedef struct {
+  int w, h;
+  UI_LAYOUT L;
+  int col_x, col_w;
+  int sx, sy, sw, sh;
+  int lx, ly, lw, lh;
+  int pad, row_h, pitch, radius, row_radius;
+  int visible, first;
+  int val_x, val_w, val_y;
+} DD_GEOM;
+
+static int      d_have;
+static int      d_sel;
+static int      d_first;
+static int      d_count;
+static int      d_expanded;
+static DD_GEOM  d_g;
+static char     d_title[64];
+static char     d_sub[64];
+static char     d_status[64];
+static char     d_footer[128];
+static char     d_selector_txt[32];
+static char     d_selected[96];
+static char     d_desc[192];
+static const char *d_labels[G_MAX_ROWS];
+
+static int
+d_same_str (const char *a, const char *b)
+{
+  return strncmp (a ? a : "", b ? b : "", 63) == 0;
+}
+
+static int
+d_same_labels (const char *const *labels, int count)
+{
+  int i;
+
+  if (count != d_count)
+    return 0;
+  for (i = 0; i < count; i++) {
+    if (!labels[i])
+      return 0;
+    if (!d_labels[i] || strcmp (labels[i], d_labels[i]) != 0)
+      return 0;
+  }
+  return 1;
+}
+
+static void
+d_layout (int w, int h, const char *subtitle, int count, int sel,
+          DD_GEOM *G)
+{
+  int max_w;
+  int gap;
+  int bottom;
+  int vis;
+
+  memset (G, 0, sizeof (*G));
+  G->w = w;
+  G->h = h;
+  UiLayoutCompute (w, h, UI_PX_TITLE, subtitle ? 1 : 0, 0, 0, &G->L);
+  if (!G->L.valid)
+    return;
+  max_w = w - 2 * G->L.margin;
+  if (max_w < 0)
+    max_w = w;
+  G->col_w = w * 62 / 100;
+  if (G->col_w > max_w)
+    G->col_w = max_w;
+  if (G->col_w < 12 * UI_PX_BODY)
+    G->col_w = max_w;
+  if (G->col_w < 8 * UI_PX_BODY)
+    G->col_w = w;
+  G->col_x = (w - G->col_w) / 2;
+
+  gap = G->L.row_gap;
+  if (gap < 8)
+    gap = 8;
+  G->sx = G->col_x;
+  G->sy = G->L.hdr_h + G->L.content_gap;
+  G->sw = G->col_w;
+  /* 下拉选择框高度比列表行更紧凑，像选择器输入框。 */
+  G->sh = G->L.row_h * 3 / 4;
+  if (G->sh < 56)
+    G->sh = 56;
+  if (G->sh > 80)
+    G->sh = 80;
+  G->lx = G->col_x;
+  G->ly = G->sy + G->sh + gap;
+  G->lw = G->col_w;
+  G->pad = G->L.list_pad;
+  G->row_h = G->L.row_h;
+  G->pitch = G->L.pitch;
+  G->radius = G->L.radius;
+  G->row_radius = G->L.row_radius;
+  bottom = h - G->L.ftr_h - G->L.bottom_gap;
+  {
+    int avail = (bottom > G->ly) ? (bottom - G->ly) : 0;
+    vis = (avail > 2 * G->pad && G->pitch > 0)
+              ? ((avail - 2 * G->pad + G->L.row_gap) / G->pitch)
+              : 1;
+  }
+  if (vis < 1)
+    vis = 1;
+  if (vis > 4)
+    vis = 4; /* 下拉菜单最多同时展开 4 行 */
+  if (vis > count)
+    vis = count;
+  G->visible = vis;
+  G->first = (count > vis) ? UiWindowClamp (0, vis, count, sel) : 0;
+  {
+    int tight = G->pad * 2 + G->row_h;
+    int avail = (bottom > G->ly) ? (bottom - G->ly) : 0;
+    if (vis > 1)
+      tight += (vis - 1) * G->pitch;
+    G->lh = (tight < avail) ? tight : avail;
+  }
+}
+
+static void
+d_selector (DD_GEOM *G, const char *label, const char *selected, int expanded)
+{
+  char clipped[128];
+  int  fill = expanded ? UI_ELEV : UI_CARD;
+  int  thick = expanded ? 2 : 1;
+  const char *lbl = (label && label[0]) ? label : "启动选项";
+  int  th = UI_PX_BODY;
+  int  vth = UI_PX_LIST;
+  int  lw;
+  int  tx;
+  int  ax;
+  int  ay;
+  int  aw = 14;
+  int  ah = 8;
+
+  g_round_rect (fill, G->sx, G->sy, G->sw, G->sh, G->radius);
+  g_round_rect_outline (expanded ? UI_FOCUS : UI_EDGE, G->sx, G->sy, G->sw,
+                        G->sh, G->radius, thick);
+
+  tx = G->sx + G->pad * 2;
+  lw = (int)UiPortTextWidth (lbl, UI_PX_BODY);
+  g_text_v (tx, G->sy, G->sh, UI_PX_BODY, UI_TEXT, lbl);
+
+  ax = tx + lw + 12;
+  ay = G->sy + (G->sh - ah) / 2;
+  {
+    int i;
+    for (i = 0; i < ah; i++) {
+      int span = aw - (aw - 3) * i / (ah - 1);
+      if (span < 1)
+        span = 1;
+      g_rect (expanded ? UI_FOCUS : UI_TEXT, ax + (aw - span) / 2, ay + i,
+              span, 1);
+    }
+  }
+  G->val_x = ax + aw + 12;
+  if (G->val_x >= G->sx + G->sw - G->pad) {
+    G->val_w = 0;
+  } else {
+    G->val_w = G->sx + G->sw - G->pad - G->val_x;
+  }
+  G->val_y = G->sy + (G->sh - vth) / 2;
+  if (G->val_w > 0) {
+    g_clip (selected ? selected : "", UI_PX_LIST, G->val_w, clipped,
+            sizeof (clipped));
+    if (clipped[0])
+      g_text_v (G->val_x, G->sy, G->sh, UI_PX_LIST, UI_TEXT, clipped);
+  }
+  (void)th; (void)thick; (void)UI_FOCUS;
+}
+
+static void
+d_redraw_selector_value (DD_GEOM *G, const char *selected, int expanded)
+{
+  char clipped[128];
+  int  fill = expanded ? UI_ELEV : UI_CARD;
+  int  thick = expanded ? 2 : 1;
+
+  if (G->val_w <= 0)
+    return;
+  g_rect (fill, G->val_x, G->sy + thick, G->val_w, G->sh - 2 * thick);
+  g_clip (selected ? selected : "", UI_PX_LIST, G->val_w, clipped,
+          sizeof (clipped));
+  if (clipped[0])
+    g_text_v (G->val_x, G->sy, G->sh, UI_PX_LIST, UI_TEXT, clipped);
+}
+
+static void
+d_row (DD_GEOM *G, const char *label, int slot, int selected)
+{
+  char clipped[128];
+  int  y = G->ly + G->pad + slot * G->pitch;
+  int  gap = G->pitch - G->row_h;
+  int  rpad = G->L.text_pad * 3 / 4;
+  int  rx = G->lx + 6;
+  int  rw;
+  int  mh = 16;
+  int  lx;
+
+  if (rpad < 18)
+    rpad = 18;
+  rw = G->lx + G->lw - rpad - rx;
+
+  g_rect (UI_PANEL, G->lx + 4, y - gap / 2, G->lw - 8, G->row_h + gap);
+  g_row_card (rx, y, rw, G->row_h, G->row_radius, selected);
+
+  g_round_rect (selected ? UI_TEXT : UI_CYAN, G->lx + G->L.text_pad,
+                y + (G->row_h - mh) / 2, mh, mh, (mh >= 4) ? mh / 4 : 0);
+  lx = G->lx + G->L.text_pad + mh + G->L.text_pad / 2;
+  g_clip (label ? label : "", UI_PX_LIST,
+          rx + rw - G->L.text_pad / 2 - lx, clipped, sizeof (clipped));
+  g_text_v (lx, y, G->row_h, UI_PX_LIST, UI_TEXT, clipped);
+}
+
+static void
+d_draw_list (DD_GEOM *G, const char *const *labels, int count, int sel,
+             int first)
+{
+  int i;
+  UI_LAYOUT DL = G->L;
+
+  g_card (G->lx, G->ly, G->lw, G->lh, G->radius);
+  for (i = 0; i < G->visible; i++) {
+    int idx = first + i;
+    if (idx >= count)
+      break;
+    d_row (G, labels[idx], i, idx == sel);
+  }
+  DL.list_x = G->lx;
+  DL.list_y = G->ly;
+  DL.list_w = G->lw;
+  DL.list_h = G->lh;
+  DL.row_top = G->ly + G->pad;
+  DL.pitch = G->pitch;
+  DL.row_h = G->row_h;
+  g_scrollbar (&DL, first, G->visible, count);
+}
+
+static void
+d_draw_desc (DD_GEOM *G, const char *desc)
+{
+  int x;
+  int y;
+  int w;
+  int card_h;
+  int lines;
+  int lh = UiPortLineHeight (UI_PX_BODY);
+  int gap = 6;
+
+  if (G->lh <= 0)
+    return;
+  if (lh <= 0)
+    lh = UI_PX_BODY;
+  card_h = G->L.text_pad * 2 + lh + 12 + 3 * (lh + gap);
+  if (card_h > G->lh)
+    card_h = G->lh;
+  g_card (G->lx, G->ly, G->lw, card_h, G->radius);
+  if (!desc || !desc[0])
+    return;
+  x = G->lx + G->L.text_pad;
+  y = G->ly + G->L.text_pad;
+  w = G->lw - 2 * G->L.text_pad;
+  g_text (x, y, UI_PX_BODY, UI_CYAN, "说明");
+  y += lh + 8;
+  g_rect (UI_EDGE, x, y - 4, w, 1);
+  lines = (card_h - 2 * G->L.text_pad - (lh + 12) + gap) / (lh + gap);
+  if (lines < 1)
+    lines = 1;
+  g_paragraph (x, y, UI_PX_BODY, UI_TEXT, w, lines, desc);
+}
+
+void
+UiRenderDropdown (const char *title, const char *subtitle, const char *status,
+                  const char *footer, const char *selector_label,
+                  const char *selected, const char *desc,
+                  const char *const *labels, int count, int sel, int expanded)
+{
+  DD_GEOM G;
+  int     w = 0;
+  int     h = 0;
+  int     i;
+  int     same;
+
+  if (!labels || count <= 0)
+    return;
+  if (count > G_MAX_ROWS)
+    count = G_MAX_ROWS;
+  if (sel < 0)
+    sel = 0;
+  if (sel >= count)
+    sel = count - 1;
+
+  UiPortGetScreen (&w, &h);
+  if (w <= 0 || h <= 0)
+    return;
+  d_layout (w, h, subtitle, count, sel, &G);
+  if (!G.L.valid)
+    return;
+
+  same = d_have && d_same_str (title, d_title) &&
+         d_same_str (subtitle, d_sub) && d_same_str (status, d_status) &&
+         d_same_str (footer, d_footer) &&
+         d_same_str (selector_label, d_selector_txt) &&
+         d_same_labels (labels, count) && d_count == count &&
+         d_expanded == expanded && d_g.w == w && d_g.h == h;
+
+  /* 同窗口内只换高亮：局部重画选择框值和旧/新高亮行，避免整页闪烁。 */
+  if (same && G.first == d_first) {
+    int old_slot = sel == d_sel ? -1 : d_sel - G.first;
+    int new_slot = sel == d_sel ? -1 : sel - G.first;
+    int value_changed = !d_same_str (selected, d_selected);
+
+    if (old_slot < 0 && new_slot < 0 && !value_changed)
+      return;
+
+    UiPortFlipRequest (0);
+    UiPortFrameBegin ();
+    if (value_changed)
+      d_redraw_selector_value (&G, selected, expanded);
+    if (old_slot >= 0 && old_slot < G.visible)
+      d_row (&G, labels[G.first + old_slot], old_slot, 0);
+    if (new_slot >= 0 && new_slot < G.visible)
+      d_row (&G, labels[G.first + new_slot], new_slot, 1);
+    if (old_slot >= 0 || new_slot >= 0) {
+      UI_LAYOUT DL = G.L;
+      DL.list_x = G.lx;
+      DL.list_y = G.ly;
+      DL.list_w = G.lw;
+      DL.list_h = G.lh;
+      DL.row_top = G.ly + G.pad;
+      DL.pitch = G.pitch;
+      DL.row_h = G.row_h;
+      g_scrollbar (&DL, G.first, G.visible, count);
+    }
+    UiPortFrameEnd ();
+  } else {
+    UiPortFlipRequest (1);
+    UiPortFrameBegin ();
+    g_rect (UI_BG, 0, 0, w, h);
+    g_header (&G.L, title, subtitle, status);
+    g_footer (&G.L, footer, 0);
+    d_selector (&G, selector_label, selected, expanded);
+    if (expanded)
+      d_draw_list (&G, labels, count, sel, G.first);
+    else
+      d_draw_desc (&G, desc);
+    UiPortFrameEnd ();
+    g_have = 0;
+    p_have = 0;
+  }
+
+  d_g = G;
+  d_have = 1;
+  d_sel = sel;
+  d_first = G.first;
+  d_count = count;
+  d_expanded = expanded;
+  d_title[0] = '\0';
+  if (title)
+    strncpy (d_title, title, sizeof (d_title) - 1);
+  d_sub[0] = '\0';
+  if (subtitle)
+    strncpy (d_sub, subtitle, sizeof (d_sub) - 1);
+  d_status[0] = '\0';
+  if (status)
+    strncpy (d_status, status, sizeof (d_status) - 1);
+  d_footer[0] = '\0';
+  if (footer)
+    strncpy (d_footer, footer, sizeof (d_footer) - 1);
+  d_selector_txt[0] = '\0';
+  if (selector_label)
+    strncpy (d_selector_txt, selector_label, sizeof (d_selector_txt) - 1);
+  d_selected[0] = '\0';
+  if (selected)
+    strncpy (d_selected, selected, sizeof (d_selected) - 1);
+  d_desc[0] = '\0';
+  if (desc)
+    strncpy (d_desc, desc, sizeof (d_desc) - 1);
+  for (i = 0; i < count; i++)
+    d_labels[i] = labels[i];
+}
+
+void
+UiRenderDropdownInvalidate (void)
+{
+  d_have = 0;
+}
+
+
+/* ---- 主菜单行内下拉浮层（Enter 那种下拉菜单） ---------------------------- */
+
+static struct {
+  int         valid;
+  int         x, y, w, h, pad, item_h, pitch;
+  int         sel, first, count, visible;
+  const char *labels[G_MAX_ROWS];
+} ip;
+
+static void
+ip_row (int slot, int selected)
+{
+  char clip[128];
+  int  idx = ip.first + slot;
+  int  rx = ip.x + ip.pad;
+  int  ry = ip.y + ip.pad + slot * ip.pitch;
+  int  rw = ip.w - 2 * ip.pad;
+
+  if (!ip.valid || idx >= ip.count)
+    return;
+  g_rect (UI_PANEL, ip.x + 2, ry, ip.w - 4, ip.item_h);
+  if (selected) {
+    g_round_rect (UI_ELEV, rx, ry, rw, ip.item_h, 8);
+    g_round_rect_outline (UI_FOCUS, rx, ry, rw, ip.item_h, 8, 1);
+  }
+  g_clip (ip.labels[idx] ? ip.labels[idx] : "", UI_PX_LIST, rw - 24, clip,
+          sizeof (clip));
+  g_text_v (rx + 12, ry, ip.item_h, UI_PX_LIST, UI_TEXT, clip);
+}
+
+static void
+ip_panel (void)
+{
+  int i;
+
+  if (!ip.valid)
+    return;
+  g_round_rect (UI_EDGE, ip.x - 1, ip.y - 1, ip.w + 2, ip.h + 2, 11);
+  g_round_rect (UI_PANEL, ip.x, ip.y, ip.w, ip.h, 10);
+  for (i = 0; i < ip.visible; i++)
+    ip_row (i, ip.first + i == ip.sel);
+}
+
+void
+UiRenderInlinePopup (const char *const *labels, int count, int sel,
+                     int redraw_all)
+{
+  int i;
+  int full = redraw_all || !ip.valid;
+
+  if (!labels || count <= 0 || !g_val_sel_valid)
+    return;
+  if (count > G_MAX_ROWS)
+    count = G_MAX_ROWS;
+  if (sel < 0)
+    sel = 0;
+  if (sel >= count)
+    sel = count - 1;
+
+  if (!ip.valid) {
+    int item_h = g_val_sel_h;
+    int pad = 6;
+    int pitch;
+    int vis;
+    int w;
+    int x;
+    int h;
+    int y;
+
+    if (item_h < 54)
+      item_h = 54;
+    if (item_h > 72)
+      item_h = 72;
+    pitch = item_h + 2;
+    vis = (count < 4) ? count : 4;
+    w = g_val_sel_w;
+    if (w < 220)
+      w = 220;
+    if (g_menu_lw > 16 && w > g_menu_lw - 16)
+      w = g_menu_lw - 16;
+    x = g_val_sel_x + g_val_sel_w - w;
+    if (g_menu_lw > 0) {
+      if (x + w > g_menu_lx + g_menu_lw - 4)
+        x = g_menu_lx + g_menu_lw - 4 - w;
+      if (x < g_menu_lx + 4)
+        x = g_menu_lx + 4;
+    }
+    h = pad * 2 + (vis - 1) * pitch + item_h;
+    y = g_val_sel_y + g_val_sel_h + 4;
+    if (g_menu_lh > 0 && y + h > g_menu_ly + g_menu_lh - 4)
+      y = g_val_sel_y - 4 - h;
+    if (g_menu_lh > 0 && y < g_menu_ly + 4)
+      y = g_menu_ly + 4;
+    memset (&ip, 0, sizeof (ip));
+    ip.valid = 1;
+    ip.pad = pad;
+    ip.item_h = item_h;
+    ip.pitch = pitch;
+    ip.visible = vis;
+    ip.count = count;
+    ip.sel = sel;
+    ip.x = x;
+    ip.y = y;
+    ip.w = w;
+    ip.h = h;
+    for (i = 0; i < count; i++)
+      ip.labels[i] = labels[i];
+    ip.first = UiWindowClamp (0, vis, count, sel);
+  } else {
+    int old_sel = ip.sel;
+    int new_first;
+
+    if (ip.count != count)
+      full = 1;
+    if (!full) {
+      new_first = UiWindowClamp (0, ip.visible, count, sel);
+      if (new_first != ip.first)
+        full = 1;
+    }
+    if (full) {
+      ip.count = count;
+      ip.sel = sel;
+      for (i = 0; i < count; i++)
+        ip.labels[i] = labels[i];
+      ip.first = UiWindowClamp (0, ip.visible, count, sel);
+    } else {
+      if (sel == old_sel)
+        return;
+      ip.sel = sel;
+    }
+  }
+
+  if (full) {
+    UiPortFlipRequest (0);
+    UiPortFrameBegin ();
+    ip_panel ();
+    UiPortFrameEnd ();
+    return;
+  }
+  /* 同窗口内换高亮：重画浮层同一矩形内的条目即可，底层菜单不动。 */
+  UiPortFlipRequest (0);
+  UiPortFrameBegin ();
+  ip_panel ();
+  UiPortFrameEnd ();
+}
+
+void
+UiRenderInlinePopupInvalidate (void)
+{
+  ip.valid = 0;
+  g_val_sel_valid = 0;
 }

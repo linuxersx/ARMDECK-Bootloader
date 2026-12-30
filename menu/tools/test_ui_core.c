@@ -12,8 +12,8 @@
 
   期望值与 ABL b417 的 ArmdeckUiRender.c 手工对照得出：
     - 标题 42px、副标题 1 行（主菜单配置）；
-    - 1080 短边：row_h 50 / pitch 66 / 说明卡等；
-    - 720 短边： row_h 46 / pitch 58。
+    - 1080 短边：row_h 112 / pitch 128（行高 1040/10000）；
+    - 720 短边： row_h 75 / pitch 87。
 **/
 
 #include <stdio.h>
@@ -77,18 +77,18 @@ typedef struct {
 } SCREEN_CASE;
 
 static const SCREEN_CASE mScreens[] = {
-  { 1920, 1080, 66, 50, 856, 12 },
-  { 1080, 1920, 66, 50, 746, 10 },
-  { 1280, 720,  58, 46, 545,  9 },
+  { 1920, 1080, 128, 112, 856, 6 },
+  { 1080, 1920, 128, 112, 746, 5 },
+  { 1280, 720,   87,  75, 545, 6 },
 };
 
 static const int mCounts[] = { 10, 26, 2, 5 };
 
 /* visible 的期望值，按 mScreens[] × mCounts[] 排列。 */
 static const int mVisible[3][4] = {
-  { 10, 12, 2, 5 },
-  { 10, 10, 2, 5 },
-  {  9,  9, 2, 5 },
+  { 6, 6, 2, 5 },
+  { 5, 5, 2, 5 },
+  { 6, 6, 2, 5 },
 };
 
 static void
@@ -254,7 +254,7 @@ TestCards (void)
   CheckEq ("desc-only visible", l.visible, 0);
   CheckEq ("desc-only rows", l.rows, 0);
   CheckEq ("desc-only desc_h", l.desc_h, 856);
-  CheckTrue ("desc-only capacity still usable", UiListCapacity (&l) == 12);
+  CheckTrue ("desc-only capacity still usable", UiListCapacity (&l) == 6);
 
   /* 无效分辨率：安全返回。 */
   UiLayoutCompute (0, 0, UI_PX_TITLE, 1, 10, 0, &l);
@@ -442,88 +442,88 @@ TestScrolling (void)
   int         first;
 
   UiLayoutCompute (1920, 1080, UI_PX_TITLE, 1, 26, 0, &layout);
-  CheckEq ("scroll 1920x1080 visible", layout.visible, 12);
+  CheckEq ("scroll 1920x1080 visible", layout.visible, 6);
 
-  CheckEq ("clamp sel 0", UiWindowClamp (0, 12, 26, 0), 0);
-  CheckEq ("clamp sel 5", UiWindowClamp (0, 12, 26, 5), 0);
-  CheckEq ("clamp sel 11", UiWindowClamp (0, 12, 26, 11), 0);
-  CheckEq ("clamp sel 12", UiWindowClamp (0, 12, 26, 12), 1);
-  CheckEq ("clamp sel 20", UiWindowClamp (0, 12, 26, 20), 9);
-  CheckEq ("clamp sel 25", UiWindowClamp (0, 12, 26, 25), 14);
-  CheckEq ("clamp back to sel 0", UiWindowClamp (14, 12, 26, 0), 0);
-  CheckEq ("clamp sel 5 after scroll", UiWindowClamp (14, 12, 26, 5), 5);
-  CheckEq ("clamp sel 100", UiWindowClamp (0, 12, 26, 100), 14);
+  CheckEq ("clamp sel 0", UiWindowClamp (0, 6, 26, 0), 0);
+  CheckEq ("clamp sel 5", UiWindowClamp (0, 6, 26, 5), 0);
+  CheckEq ("clamp sel 6", UiWindowClamp (0, 6, 26, 6), 1);
+  CheckEq ("clamp sel 7", UiWindowClamp (0, 6, 26, 7), 2);
+  CheckEq ("clamp sel 20", UiWindowClamp (0, 6, 26, 20), 15);
+  CheckEq ("clamp sel 25", UiWindowClamp (0, 6, 26, 25), 20);
+  CheckEq ("clamp back to sel 0", UiWindowClamp (20, 6, 26, 0), 0);
+  CheckEq ("clamp sel 5 after scroll", UiWindowClamp (20, 6, 26, 5), 5);
+  CheckEq ("clamp sel 100", UiWindowClamp (0, 6, 26, 100), 20);
   CheckEq ("clamp visible>count", UiWindowClamp (0, 30, 10, 9), 0);
   CheckEq ("clamp visible>count sel 5", UiWindowClamp (0, 30, 10, 5), 0);
 
-  /* 1920x1080, 26 项：轨道 784px，拇指随 14 个滚动步进 423px。 */
-  CheckEq ("bar 1080p valid", UiScrollBarGeom (&layout, 0, 12, 26, &bar), 1);
+  /* 1920x1080, 26 项：pitch 128，track = 6*128-8 = 760，拇指 175px。 */
+  CheckEq ("bar 1080p valid", UiScrollBarGeom (&layout, 0, 6, 26, &bar), 1);
   CheckEq ("bar 1080p x", bar.x, 1148);
   CheckEq ("bar 1080p y", bar.y, 152);
   CheckEq ("bar 1080p w", bar.w, 6);
-  CheckEq ("bar 1080p h", bar.h, 784);
-  CheckEq ("bar 1080p thumb_h", bar.thumb_h, 361);
+  CheckEq ("bar 1080p h", bar.h, 760);
+  CheckEq ("bar 1080p thumb_h", bar.thumb_h, 175);
   CheckEq ("bar 1080p thumb_y top", bar.thumb_y, 152);
-  CheckEq ("bar 1080p thumb_y mid", UiScrollBarGeom (&layout, 7, 12, 26, &bar),
+  CheckEq ("bar 1080p thumb_y mid", UiScrollBarGeom (&layout, 7, 6, 26, &bar),
            1);
-  CheckEq ("bar 1080p thumb_y mid value", bar.thumb_y, 363);
-  CheckEq ("bar 1080p thumb_y max", UiScrollBarGeom (&layout, 14, 12, 26, &bar),
+  CheckEq ("bar 1080p thumb_y mid value", bar.thumb_y, 356);
+  CheckEq ("bar 1080p thumb_y max", UiScrollBarGeom (&layout, 20, 6, 26, &bar),
            1);
-  CheckEq ("bar 1080p thumb_y max value", bar.thumb_y, 575);
+  CheckEq ("bar 1080p thumb_y max value", bar.thumb_y, 737);
   CheckEq ("bar 1080p thumb bottom aligns",
            bar.thumb_y + bar.thumb_h, bar.y + bar.h);
 
-  /* 竖屏：10 行可见，track 652px，拇指 250px，最大滚动 16 行。 */
+  /* 竖屏：5 行可见，track 632px，拇指 121px，最大滚动 21 行。 */
   UiLayoutCompute (1080, 1920, UI_PX_TITLE, 1, 26, 0, &layout);
-  CheckEq ("scroll 1080x1920 visible", layout.visible, 10);
-  CheckEq ("bar portrait valid", UiScrollBarGeom (&layout, 0, 10, 26, &bar), 1);
+  CheckEq ("scroll 1080x1920 visible", layout.visible, 5);
+  CheckEq ("bar portrait valid", UiScrollBarGeom (&layout, 0, 5, 26, &bar), 1);
   CheckEq ("bar portrait x", bar.x, 1020);
   CheckEq ("bar portrait y", bar.y, 152);
-  CheckEq ("bar portrait h", bar.h, 652);
-  CheckEq ("bar portrait thumb_h", bar.thumb_h, 250);
+  CheckEq ("bar portrait h", bar.h, 632);
+  CheckEq ("bar portrait thumb_h", bar.thumb_h, 121);
   CheckEq ("bar portrait thumb_y max",
-           UiScrollBarGeom (&layout, 16, 10, 26, &bar), 1);
-  CheckEq ("bar portrait thumb_y max value", bar.thumb_y, 554);
+           UiScrollBarGeom (&layout, 21, 5, 26, &bar), 1);
+  CheckEq ("bar portrait thumb_y max value", bar.thumb_y, 663);
   CheckEq ("bar portrait bottom aligns",
            bar.thumb_y + bar.thumb_h, bar.y + bar.h);
 
-  /* 720p：9 行可见，拇指 178px，最大滚动 17 行。 */
+  /* 720p：6 行可见，track 517px，拇指 119px，最大滚动 20 行。 */
   UiLayoutCompute (1280, 720, UI_PX_TITLE, 1, 26, 0, &layout);
-  CheckEq ("scroll 1280x720 visible", layout.visible, 9);
-  CheckEq ("bar 720p valid", UiScrollBarGeom (&layout, 0, 9, 26, &bar), 1);
+  CheckEq ("scroll 1280x720 visible", layout.visible, 6);
+  CheckEq ("bar 720p valid", UiScrollBarGeom (&layout, 0, 6, 26, &bar), 1);
   CheckEq ("bar 720p x", bar.x, 767);
   CheckEq ("bar 720p y", bar.y, 124);
   CheckEq ("bar 720p w", bar.w, 4);
   CheckEq ("bar 720p h", bar.h, 517);
-  CheckEq ("bar 720p thumb_h", bar.thumb_h, 178);
+  CheckEq ("bar 720p thumb_h", bar.thumb_h, 119);
   CheckEq ("bar 720p thumb_y max",
-           UiScrollBarGeom (&layout, 17, 9, 26, &bar), 1);
-  CheckEq ("bar 720p thumb_y max value", bar.thumb_y, 463);
+           UiScrollBarGeom (&layout, 20, 6, 26, &bar), 1);
+  CheckEq ("bar 720p thumb_y max value", bar.thumb_y, 522);
   CheckEq ("bar 720p bottom aligns",
            bar.thumb_y + bar.thumb_h, bar.y + bar.h);
 
-  /* total <= shown 时不画滚动条（10 项在 1080p 能全显示）。 */
-  UiLayoutCompute (1920, 1080, UI_PX_TITLE, 1, 10, 0, &layout);
-  CheckEq ("bar not needed", UiScrollBarGeom (&layout, 0, 10, 10, &bar), 0);
+  /* total <= shown 时不画滚动条（1080p 一屏 6 项）。 */
+  UiLayoutCompute (1920, 1080, UI_PX_TITLE, 1, 6, 0, &layout);
+  CheckEq ("bar not needed", UiScrollBarGeom (&layout, 0, 6, 6, &bar), 0);
   CheckEq ("bar not needed valid", bar.valid, 0);
 
   /* 预切片（ESP）窗口：轨道从 first_row 槽位开始，Top 独立。 */
   UiLayoutCompute (1920, 1080, UI_PX_TITLE, 1, 12, 0, &layout);
   CheckEq ("bar preset valid",
            UiScrollBarGeomAt (&layout, 2, 5, 12, 5, &bar), 1);
-  CheckEq ("bar preset y", bar.y, 152 + 2 * 66);
-  CheckEq ("bar preset h", bar.h, 5 * 66 - 8);
+  CheckEq ("bar preset y", bar.y, 152 + 2 * 128);
+  CheckEq ("bar preset h", bar.h, 5 * 128 - 8);
   CheckEq ("bar preset thumb_y", bar.thumb_y,
-           152 + 2 * 66 + ((5 * 66 - 8) - (5 * 66 - 8) * 5 / 12) * 5 / 7);
+           152 + 2 * 128 + ((5 * 128 - 8) - (5 * 128 - 8) * 5 / 12) * 5 / 7);
 
   /* 用 UiWindowClamp 模拟逐项移动：窗口只在选项越过边界时滚动。 */
   first = 0;
   for (int i = 0; i < 26; i++) {
-    first = UiWindowClamp (first, 12, 26, i);
-    if (i < 12) {
-      CheckEq ("scroll walk first@<12", first, 0);
+    first = UiWindowClamp (first, 6, 26, i);
+    if (i < 6) {
+      CheckEq ("scroll walk first@<6", first, 0);
     } else {
-      CheckEq ("scroll walk first@>=12", first, i - 11);
+      CheckEq ("scroll walk first@>=6", first, i - 5);
     }
   }
 }
@@ -548,7 +548,7 @@ main (int argc, char **argv)
   CheckEq ("UI_PX_LIST is 36", UI_PX_LIST, 36);
   CheckEq ("UI_PX_TITLE is 42", UI_PX_TITLE, 42);
   CheckEq ("UI_BG alpha", (int)(UI_BG >> 24), 0xFF);
-  CheckEq ("UI_CYAN value", (int)(UI_CYAN & 0xFFFFFF), 0x5FD3F3);
+  CheckEq ("UI_CYAN value", (int)(UI_CYAN & 0xFFFFFF), 0x00E5FF);
   GroupSummary ("spec constants", pass_before, fail_before);
 
   printf ("\n-- resolution x item-count matrix (title 42px, subtitle 1 line) --\n");

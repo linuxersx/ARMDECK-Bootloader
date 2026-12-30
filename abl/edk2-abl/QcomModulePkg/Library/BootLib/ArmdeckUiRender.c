@@ -131,6 +131,37 @@ typedef struct {
 
 STATIC ARMDECK_UI_STATE mPage;
 
+/* 行内下拉控件状态（主菜单「启动选项」）。 */
+STATIC BOOLEAN mDdEnabled;
+STATIC INT32   mDdRow = -1;
+STATIC CHAR8   mDdValue[96];
+STATIC INT32   mDdCtrlX;
+STATIC INT32   mDdCtrlY;
+STATIC INT32   mDdCtrlW;
+STATIC INT32   mDdCtrlH;
+STATIC INT32   mDdListX;
+STATIC INT32   mDdListY;
+STATIC INT32   mDdListW;
+STATIC INT32   mDdListH;
+
+typedef struct {
+  BOOLEAN       Valid;
+  INT32         X;
+  INT32         Y;
+  INT32         W;
+  INT32         H;
+  INT32         Pad;
+  INT32         ItemH;
+  INT32         Pitch;
+  UINT32        Sel;
+  UINT32        First;
+  UINT32        Count;
+  UINT32        Visible;
+  CONST CHAR8  *Labels[UI_MAX_ROWS];
+} ARMDECK_UI_INLINE_POPUP;
+
+STATIC ARMDECK_UI_INLINE_POPUP mPop;
+
 /* b418: 共享核心的布局结果（mPage 的几何来源）与当前页行映射。 */
 STATIC UI_LAYOUT mLayout;
 STATIC UI_PAGE   mUiPage;
@@ -477,8 +508,8 @@ ArmdeckUiCard (INT32 X, INT32 Y, INT32 Width, INT32 Height)
     Radius = Height / 3;
   }
   ArmdeckUiRoundRect (X, Y, Width, Height, Radius, ARMDECK_UI_EDGE);
-  ArmdeckUiRoundRect (X + 2, Y + 2, Width - 4, Height - 4,
-                      (Radius > 2) ? (Radius - 2) : 0, ARMDECK_UI_PANEL);
+  ArmdeckUiRoundRect (X + 1, Y + 1, Width - 2, Height - 2,
+                      (Radius > 1) ? (Radius - 1) : 0, ARMDECK_UI_PANEL);
 }
 
 VOID
@@ -680,7 +711,7 @@ ArmdeckUiAccent (UINT32 BgrColor)
   case BGR_WHITE:
     return ARMDECK_UI_TEXT;
   case BGR_BLUE:
-    return ARMDECK_UI_SEL_TOP;
+    return ARMDECK_UI_ACCENT;
   case BGR_SILVER:
   default:
     return ARMDECK_UI_MUTED;
@@ -1035,27 +1066,70 @@ UiDrawHeader (VOID)
   if (!mPage.Valid) {
     return;
   }
-  /* b413: 13 带渐变已经完整覆盖 0..HdrH，不用先铺一层 BG。 */
+  /* 深色头部渐变（与页面底色衔接），不再使用整条青色分隔线。 */
   ArmdeckUiVGradient (0, 0, (INT32)mPage.W, (INT32)mPage.HdrH,
                       ARMDECK_UI_HDR_TOP, ARMDECK_UI_HDR_BOT, UI_HDR_BANDS);
-  ArmdeckUiFillRect (0, (INT32)mPage.HdrH, (INT32)mPage.W, 3,
-                     ARMDECK_UI_CYAN);
 
-  if (mPage.Title[0] != '\0') {
-    ArmdeckUiText ((INT32)mPage.Margin, (INT32)mPage.TitleY, mPage.TitlePx,
-                   (mPage.TitleArgb != 0) ? mPage.TitleArgb : ARMDECK_UI_TEXT,
-                   mPage.Title);
-  }
-  if (mPage.Subtitle[0] != '\0') {
-    ArmdeckUiText ((INT32)mPage.Margin, (INT32)mPage.SubY,
-                   ARMDECK_UI_PX_BODY, ARMDECK_UI_MUTED, mPage.Subtitle);
-  }
-  if (mPage.Subtitle2[0] != '\0') {
-    ArmdeckUiText ((INT32)mPage.Margin, (INT32)mPage.Sub2Y,
-                   ARMDECK_UI_PX_BODY, ARMDECK_UI_MUTED, mPage.Subtitle2);
+  /* Picker / Recovery 风格：居中标题 + 短强调下划线 + 居中副标题。 */
+  {
+    INT32  TextBottom = (INT32)mPage.TitleY + (INT32)mPage.TitlePx;
+    UINT32 UnderW;
+    UINT32 UnderH;
+    INT32  UnderY;
+    INT32  X;
+    UINT32 Tw;
+
+    if (mPage.Title[0] != '\0') {
+      Tw = ArmdeckUiTextWidth (mPage.TitlePx, mPage.Title);
+      X  = ((INT32)mPage.W - (INT32)Tw) / 2;
+      if (X < (INT32)mPage.Margin) {
+        X = (INT32)mPage.Margin;
+      }
+      ArmdeckUiText (X, (INT32)mPage.TitleY, mPage.TitlePx,
+                     (mPage.TitleArgb != 0) ? mPage.TitleArgb
+                                            : ARMDECK_UI_TEXT,
+                     mPage.Title);
+    }
+
+    if (mPage.Subtitle[0] != '\0') {
+      Tw = ArmdeckUiTextWidth (ARMDECK_UI_PX_BODY, mPage.Subtitle);
+      X  = ((INT32)mPage.W - (INT32)Tw) / 2;
+      if (X < (INT32)mPage.Margin) {
+        X = (INT32)mPage.Margin;
+      }
+      ArmdeckUiText (X, (INT32)mPage.SubY, ARMDECK_UI_PX_BODY,
+                     ARMDECK_UI_MUTED, mPage.Subtitle);
+      TextBottom = (INT32)mPage.SubY + (INT32)UI_FONT_H;
+    }
+    if (mPage.Subtitle2[0] != '\0') {
+      Tw = ArmdeckUiTextWidth (ARMDECK_UI_PX_BODY, mPage.Subtitle2);
+      X  = ((INT32)mPage.W - (INT32)Tw) / 2;
+      if (X < (INT32)mPage.Margin) {
+        X = (INT32)mPage.Margin;
+      }
+      ArmdeckUiText (X, (INT32)mPage.Sub2Y, ARMDECK_UI_PX_BODY,
+                     ARMDECK_UI_MUTED, mPage.Subtitle2);
+      TextBottom = (INT32)mPage.Sub2Y + (INT32)UI_FONT_H;
+    }
+
+    UnderW = UiMax (48, mPage.TitlePx * 2);
+    if (UnderW > mPage.W - 2 * mPage.Margin) {
+      UnderW = mPage.W - 2 * mPage.Margin;
+    }
+    UnderH = UiMax (4, mPage.TitlePx / 8);
+    UnderY = TextBottom + 3;
+    if (UnderY > (INT32)mPage.HdrH - (INT32)UnderH - 1) {
+      UnderY = (INT32)mPage.HdrH - (INT32)UnderH - 1;
+    }
+    if (UnderY < 0) {
+      UnderY = 0;
+    }
+    ArmdeckUiRoundRect (((INT32)mPage.W - (INT32)UnderW) / 2, UnderY,
+                        (INT32)UnderW, (INT32)UnderH,
+                        (INT32)UnderH / 2, ARMDECK_UI_ACCENT);
   }
 
-  /* 状态画在标题行右侧（副标题两行留给免责声明/作者，避免压字）。 */
+  /* 状态画在右上角（与居中标题错开）。 */
   UiUsbStatusText (Txt, sizeof (Txt));
   ArmdeckUiTextRight ((INT32)mPage.W - (INT32)mPage.Margin,
                       (INT32)mPage.StatusY, ARMDECK_UI_PX_BODY,
@@ -1144,7 +1218,10 @@ UiPageBeginEx (CONST CHAR8 *Title, UINT32 TitlePx, CONST CHAR8 *Subtitle,
    * 状态在“未启用/等待连线/已连接”之间切换时不会压到/擦到标题。 */
   StatusW = UiUsbStatusBlockW ();
   {
-    UINT32 TitleMax = (MaxW > StatusW) ? (MaxW - StatusW) : MaxW;
+    /* 居中标题 + 右上角状态：左右各预留状态宽度，避免长标题压到状态。 */
+    UINT32 Reserve  = 2 * StatusW;
+    UINT32 TitleMax = (MaxW > Reserve + 4 * UI_FONT_H) ? (MaxW - Reserve)
+                                                        : MaxW;
 
     if (TitleMax < 4 * UI_FONT_H) {
       TitleMax = 4 * UI_FONT_H;
@@ -1175,7 +1252,7 @@ UiPageBeginEx (CONST CHAR8 *Title, UINT32 TitlePx, CONST CHAR8 *Subtitle,
   }
   ArmdeckUiFillRect (0, (INT32)H - (INT32)mPage.FtrH, (INT32)W,
                      (INT32)mPage.FtrH, ARMDECK_UI_FTR);
-  ArmdeckUiFillRect (0, (INT32)H - (INT32)mPage.FtrH, (INT32)W, 2,
+  ArmdeckUiFillRect (0, (INT32)H - (INT32)mPage.FtrH, (INT32)W, 1,
                      ARMDECK_UI_EDGE);
 
   mPage.Valid = TRUE;
@@ -1354,6 +1431,10 @@ ArmdeckUiMenuShow (OPTION_MENU_INFO *OptionMenuInfo, MENU_MSG_INFO *Menu,
 
     UiRowsCollect (&mUiPage, &mUiRows);
     Display = (UINT32)mUiRows.display_count;
+    mDdEnabled = FALSE;
+    mDdRow     = -1;
+    mDdCtrlW   = 0;
+    mPop.Valid = FALSE;
 
     N = (UINT32)mUiRows.option_count;
     if (N > OPTION_ACTION_MAX) {
@@ -1383,9 +1464,26 @@ ArmdeckUiMenuShow (OPTION_MENU_INFO *OptionMenuInfo, MENU_MSG_INFO *Menu,
     Info->OptionIndex = Hi;
     mUiPage.sel = (int)Hi;
 
+    if (Cfg->InlineDropdown) {
+      mDdEnabled = TRUE;
+      for (i = 0; i < Display; i++) {
+        if (mRowOption[i] == Cfg->DropdownOption) {
+          mDdRow = (INT32)i;
+          break;
+        }
+      }
+      AsciiStrnCpyS (mDdValue, sizeof (mDdValue),
+                     (Cfg->DropdownValue != NULL) ? Cfg->DropdownValue : "",
+                     sizeof (mDdValue) - 1);
+    }
+
     UiPageBeginEx (Cfg->Title, Cfg->TitlePx, Cfg->Subtitle, Cfg->Subtitle2,
                    Cfg->Footer, Cfg->FooterRight, Cfg->ListRows, Display,
                    (Cfg->InfoCount != 0), 0);
+    mDdListX = (INT32)mPage.ListX;
+    mDdListY = (INT32)mPage.ListY;
+    mDdListW = (INT32)mPage.ListW;
+    mDdListH = (INT32)mPage.ListH;
     if (!mPage.Valid) {
       ArmdeckUiMessageShow ((Cfg->Title != NULL) ? Cfg->Title : "ARMDECK",
                             ARMDECK_UI_RED,
@@ -1840,15 +1938,117 @@ ArmdeckUiOptionStep (UINT32 OptionNum, UINT32 Current, INT32 Delta)
   return (Page.sel >= 0) ? (UINT32)Page.sel : 0;
 }
 
-/* 选中条在给定 Y 处的渐变颜色（单选圈的内孔要和它同色才像"挖空"）。 */
-STATIC UINT32
-UiSelColorAt (INT32 SlotTop, INT32 Y)
+STATIC INT32
+UiRoundInset (INT32 Radius, INT32 Row, INT32 Height)
 {
-  INT32 BarTop = SlotTop - 3;
-  INT32 BarH   = (INT32)mPage.RowH + 6;
+  INT32 Dy;
 
-  return UiLerp (ARMDECK_UI_SEL_TOP, ARMDECK_UI_SEL_BOT, Y - BarTop,
-                 (BarH > 1) ? BarH - 1 : 1);
+  if (Radius <= 0) {
+    return 0;
+  }
+  if (Row < Radius) {
+    Dy = Radius - Row;
+    return Radius - UiSqrt (Radius * Radius - Dy * Dy);
+  }
+  if (Row >= Height - Radius) {
+    Dy = Row - (Height - 1 - Radius);
+    return Radius - UiSqrt (Radius * Radius - Dy * Dy);
+  }
+  return 0;
+}
+
+/* 只画圆角矩形边框环（不把整行填成边框色）；行局部重绘时避免高亮色整行闪一下。 */
+STATIC VOID
+UiRoundRectOutline (INT32 X, INT32 Y, INT32 W, INT32 H, INT32 R, INT32 T,
+                    UINT32 Argb)
+{
+  INT32 I;
+  INT32 InnerH;
+  INT32 InnerR;
+  INT32 OuterInset;
+  INT32 Left;
+  INT32 Right;
+
+  if ((W <= 0) || (H <= 0)) {
+    return;
+  }
+  if (R > W / 2) {
+    R = W / 2;
+  }
+  if (R > H / 2) {
+    R = H / 2;
+  }
+  if ((T <= 0) || (W <= 2 * T) || (H <= 2 * T)) {
+    ArmdeckUiRoundRect (X, Y, W, H, R, Argb);
+    return;
+  }
+  InnerH = H - 2 * T;
+  InnerR = (R > T) ? (R - T) : 0;
+
+  for (I = 0; I < H; I++) {
+    OuterInset = UiRoundInset (R, I, H);
+    Left       = X + OuterInset;
+    Right      = X + W - OuterInset;
+    if (Left >= Right) {
+      continue;
+    }
+    if ((I >= T) && (I < H - T) && (InnerH > 0)) {
+      INT32 InnerInset = T + UiRoundInset (InnerR, I - T, InnerH);
+      INT32 InnerL     = X + InnerInset;
+      INT32 InnerRgt   = X + W - InnerInset;
+
+      if (InnerL > Left) {
+        ArmdeckUiFillRect (Left, Y + I, InnerL - Left, 1, Argb);
+      }
+      if (InnerRgt < Right) {
+        ArmdeckUiFillRect (InnerRgt, Y + I, Right - InnerRgt, 1, Argb);
+      }
+    } else {
+      ArmdeckUiFillRect (Left, Y + I, Right - Left, 1, Argb);
+    }
+  }
+}
+
+STATIC VOID
+UiDrawChevronDown (INT32 X, INT32 Y, INT32 W, INT32 H, UINT32 Argb)
+{
+  INT32 I;
+
+  if ((W <= 0) || (H <= 0)) {
+    return;
+  }
+  for (I = 0; I < H; I++) {
+    INT32 Span = W - (W * 3 / 4) * I / (H > 1 ? H - 1 : 1);
+    if (Span < 1) {
+      Span = 1;
+    }
+    ArmdeckUiFillRect (X + (W - Span) / 2, Y + I, Span, 1, Argb);
+  }
+}
+
+/* Picker / Recovery 风格行卡片：未选中深色卡片 + 1px 边框；选中抬升层 + 焦点描边。
+ * 顺序必须是先铺底色再描边环，否则边框色会短暂铺满整行造成切换花屏。 */
+STATIC VOID
+UiDrawRowCard (INT32 X, INT32 Y, INT32 W, INT32 H, INT32 R, BOOLEAN Selected)
+{
+  if (Selected) {
+    ArmdeckUiRoundRect (X, Y, W, H, R, ARMDECK_UI_ELEV);
+    UiRoundRectOutline (X, Y, W, H, R, 2, ARMDECK_UI_FOCUS);
+  } else {
+    ArmdeckUiRoundRect (X, Y, W, H, R, ARMDECK_UI_CARD);
+    UiRoundRectOutline (X, Y, W, H, R, 1, ARMDECK_UI_EDGE);
+  }
+}
+
+/* 列表右侧为滚动条预留的内边距（1080 约 24px，720 约 18px）。 */
+STATIC INT32
+UiRowRightPad (
+  VOID
+  )
+{
+  INT32 Pad = (INT32)(mPage.TextPad * 3 / 4);
+
+  return (Pad > 18) ? Pad : 18;
 }
 
 STATIC VOID
@@ -1860,6 +2060,13 @@ UiDrawListRow (UINT32 Index, BOOLEAN Selected)
   INT32        SwatchY;
   INT32        TextX;
   INT32        MaxTextW;
+  INT32        RowX;
+  INT32        RowW;
+  BOOLEAN      IsInlineDd;
+  INT32        CtrlX = 0;
+  INT32        CtrlY = 0;
+  INT32        CtrlW = 0;
+  INT32        CtrlH = 0;
   CHAR8        Clipped[UI_LABEL_LEN];
   CONST CHAR8 *Label;
 
@@ -1875,46 +2082,93 @@ UiDrawListRow (UINT32 Index, BOOLEAN Selected)
   SlotTop = (INT32)(mPage.RowTop + (Index - mPage.Top) * mPage.Pitch);
   Top     = SlotTop + ((INT32)mPage.Pitch - (INT32)mPage.RowH) / 2;
 
-  /* b410: 行条就等于行高，不再上下外扩 —— 行间空隙完全由行距决定
-   * （LK 风格：行 56 + 空隙 16 @1080）。 */
-  ArmdeckUiFillRect ((INT32)mPage.ListX + UI_ROW_PAD_X, Top,
-                     (INT32)mPage.ListW - 2 * UI_ROW_PAD_X,
-                     (INT32)mPage.RowH, ARMDECK_UI_PANEL);
-
-  if (Selected) {
-    ArmdeckUiRoundRectGrad ((INT32)mPage.ListX + UI_ROW_PAD_X + 2, Top,
-                            (INT32)mPage.ListW - 2 * (UI_ROW_PAD_X + 2),
-                            (INT32)mPage.RowH, (INT32)mPage.RowRadius,
-                            ARMDECK_UI_SEL_TOP, ARMDECK_UI_SEL_BOT);
+  /* 右侧预留滚动条空间：行卡片止于滚动条左侧，两者不重叠。 */
+  RowX = (INT32)mPage.ListX + UI_ROW_PAD_X;
+  RowW = (INT32)mPage.ListX + (INT32)mPage.ListW - UiRowRightPad () - RowX;
+  IsInlineDd = mDdEnabled && (mDdRow == (INT32)Index);
+  if (IsInlineDd) {
+    CtrlW = (RowW * 34) / 100;
+    if (CtrlW < 200) {
+      CtrlW = 200;
+    }
+    if (CtrlW > RowW - 160) {
+      CtrlW = RowW - 160;
+    }
+    if (CtrlW < 120) {
+      CtrlW = 120;
+    }
+    CtrlH = ((INT32)mPage.RowH * 72) / 100;
+    if (CtrlH < 50) {
+      CtrlH = 50;
+    }
+    if (CtrlH > 72) {
+      CtrlH = 72;
+    }
+    CtrlX = RowX + RowW - (INT32)(mPage.TextPad / 2) - CtrlW;
+    CtrlY = Top + ((INT32)mPage.RowH - CtrlH) / 2;
+    mDdCtrlX = CtrlX;
+    mDdCtrlY = CtrlY;
+    mDdCtrlW = CtrlW;
+    mDdCtrlH = CtrlH;
   }
+
+  /* 先清掉整条行带（局部重绘时防止旧边框/文字残留）。 */
+  ArmdeckUiFillRect ((INT32)mPage.ListX + 4, Top,
+                     (INT32)mPage.ListW - 8, (INT32)mPage.RowH,
+                     ARMDECK_UI_PANEL);
+
+  UiDrawRowCard (RowX, Top, RowW, (INT32)mPage.RowH,
+                 (INT32)mPage.RowRadius, Selected);
 
   if (mPage.Radio) {
     INT32 RadioY = Top + ((INT32)mPage.RowH - (INT32)UI_ROW_MARK_W) / 2;
 
     ArmdeckUiRadio (
         (INT32)mPage.ListX + UI_ROW_MARK_X, RadioY, UI_ROW_MARK_W,
-        Selected ? ARMDECK_UI_ON_SEL
+        Selected ? ARMDECK_UI_TEXT
                  : (mRowOn[Index] ? ARMDECK_UI_CYAN : ARMDECK_UI_MUTED),
-        Selected ? UiSelColorAt (Top, RadioY + (INT32)UI_ROW_MARK_W / 2)
-                 : ARMDECK_UI_PANEL,
-        mRowOn[Index]);
+        Selected ? ARMDECK_UI_ELEV : ARMDECK_UI_CARD, mRowOn[Index]);
   } else {
     SwatchY = Top + ((INT32)mPage.RowH - (INT32)UI_ROW_DOT_W) / 2;
     ArmdeckUiDot ((INT32)mPage.ListX + UI_ROW_MARK_X + 2, SwatchY,
                   mRowAccent[Index]);
   }
 
+  if (IsInlineDd) {
+    CHAR8  ValueClip[96];
+    INT32  ChevW = 12;
+    INT32  ChevH = 7;
+    INT32  ValX = CtrlX + 10;
+    INT32  ValMax = CtrlW - 20 - ChevW - 6;
+
+    ArmdeckUiRoundRect (CtrlX, CtrlY, CtrlW, CtrlH, 8, ARMDECK_UI_PANEL);
+    UiRoundRectOutline (CtrlX, CtrlY, CtrlW, CtrlH, 8, 1, ARMDECK_UI_EDGE);
+    if (ValMax < 32) {
+      ValMax = 32;
+    }
+    ArmdeckUiClip (mDdValue, ARMDECK_UI_PX_LIST, (UINT32)ValMax, ValueClip,
+                   sizeof (ValueClip));
+    if (ValueClip[0] != '\0') {
+      ArmdeckUiText (ValX, CtrlY + (CtrlH - (INT32)ARMDECK_UI_PX_LIST) / 2,
+                     ARMDECK_UI_PX_LIST, ARMDECK_UI_TEXT, ValueClip);
+    }
+    UiDrawChevronDown (CtrlX + CtrlW - 10 - ChevW,
+                       CtrlY + (CtrlH - ChevH) / 2, ChevW, ChevH,
+                       ARMDECK_UI_MUTED);
+  }
+
   TextX    = (INT32)mPage.ListX + UI_ROW_TEXT_X;
   TextTop  = Top + ((INT32)mPage.RowH - (INT32)ARMDECK_UI_PX_LIST) / 2;
-  MaxTextW = (INT32)mPage.ListW - (INT32)UI_ROW_TEXT_X -
-             (INT32)UiMax (16, mPage.TextPad * 3 / 4);
+  MaxTextW = IsInlineDd
+                 ? (CtrlX - TextX - 16)
+                 : (RowX + RowW - TextX - (INT32)UiMax (8, mPage.TextPad / 2));
   if (MaxTextW < 48) {
     MaxTextW = 48;
   }
   ArmdeckUiClip (Label, ARMDECK_UI_PX_LIST, (UINT32)MaxTextW, Clipped,
                  sizeof (Clipped));
   ArmdeckUiText (TextX, TextTop, ARMDECK_UI_PX_LIST,
-                 Selected ? ARMDECK_UI_ON_SEL : ARMDECK_UI_TEXT, Clipped);
+                 ARMDECK_UI_TEXT, Clipped);
 
   if (Selected) {
     mSelected = Index;
@@ -2392,6 +2646,645 @@ ArmdeckUiHighlightRows (UINT32 OldIndex, UINT32 NewIndex)
 #if ARMDECK_DESC_BISECT
   mRowSel = (UINT32)NewRow;
 #endif
+}
+
+/* ---- 下拉选择页 ---------------------------------------------------------- */
+
+typedef struct {
+  BOOLEAN Valid;
+  BOOLEAN Expanded;
+  UINT32  ColX;
+  UINT32  ColW;
+  UINT32  SelY;
+  UINT32  SelH;
+  UINT32  ListY;
+  UINT32  ListH;
+  UINT32  ListPad;
+  UINT32  RowH;
+  UINT32  Pitch;
+  UINT32  Radius;
+  UINT32  RowRadius;
+  UINT32  ValX;
+  UINT32  ValW;
+  UINT32  ValY;
+  UINT32  Shown;
+  UINT32  Total;
+  UINT32  Top;
+  UINT32  Sel;
+} ARMDECK_UI_DROPDOWN_STATE;
+
+STATIC ARMDECK_UI_DROPDOWN_STATE mDd;
+
+/* 下拉选择框高度：比列表行紧凑一些，像输入框/选择器，而不是整页大卡片。 */
+STATIC UINT32
+UiDdSelectorHeight (
+  IN UINT32  RowH
+  )
+{
+  UINT32 H = (RowH * 3) / 4;
+
+  if (H < 56) {
+    H = 56;
+  }
+  if (H > 80) {
+    H = 80;
+  }
+  return H;
+}
+
+STATIC VOID
+UiDdComputeCol (
+  IN  UINT32  W,
+  IN  UINT32  Margin,
+  OUT UINT32  *ColX,
+  OUT UINT32  *ColW
+  )
+{
+  UINT32 MaxW = (W > 2 * Margin) ? (W - 2 * Margin) : W;
+  UINT32 CW   = (W * 60) / 100;
+
+  if (CW > MaxW) {
+    CW = MaxW;
+  }
+  if (CW < 12 * UI_PX_BODY) {
+    CW = MaxW;
+  }
+  if (CW < 8 * UI_PX_BODY) {
+    CW = W;
+  }
+  *ColW = CW;
+  *ColX = (W > CW) ? ((W - CW) / 2) : 0;
+}
+
+UINT32
+ArmdeckUiDropdownCapacity (
+  IN UINT32  SubLines
+  )
+{
+  UI_LAYOUT L;
+  UINT32    W = 0;
+  UINT32    H = 0;
+  UINT32    ColX, ColW;
+  UINT32    Gap;
+  UINT32    SelY, ListY, Bottom, ListH;
+  int       Cap;
+
+  UiGetScreen (&W, &H);
+  if ((W == 0) || (H == 0)) {
+    return 1;
+  }
+  UiLayoutCompute ((int)W, (int)H, (int)UI_PX_TITLE, (int)SubLines, 0, 0, &L);
+  if (!L.valid) {
+    return 1;
+  }
+  UiDdComputeCol (W, (UINT32)L.margin, &ColX, &ColW);
+  Gap    = (UINT32)L.row_gap;
+  if (Gap < 8) {
+    Gap = 8;
+  }
+  SelY   = (UINT32)(L.hdr_h + L.content_gap);
+  ListY  = SelY + UiDdSelectorHeight ((UINT32)L.row_h) + Gap;
+  Bottom = (H > (UINT32)L.ftr_h + (UINT32)L.bottom_gap)
+               ? (H - (UINT32)L.ftr_h - (UINT32)L.bottom_gap)
+               : ListY;
+  ListH  = (Bottom > ListY) ? (Bottom - ListY) : 0;
+  if ((ListH <= 2 * (UINT32)L.list_pad) || (L.pitch <= 0)) {
+    Cap = 1;
+  } else {
+    /* n 行紧凑面板高度 = 2*pad + row_h + (n-1)*pitch */
+    Cap = (int)((ListH - 2 * (UINT32)L.list_pad + (UINT32)L.row_gap) /
+                (UINT32)L.pitch);
+  }
+  if (Cap < 1) {
+    Cap = 1;
+  }
+  /* 下拉菜单最多同时展开 4 行，避免看起来像整页列表 */
+  if (Cap > 4) {
+    Cap = 4;
+  }
+  if (Cap > UI_MAX_ROWS) {
+    Cap = UI_MAX_ROWS;
+  }
+  return (UINT32)Cap;
+}
+
+STATIC VOID
+UiDdDrawChevron (
+  IN INT32   X,
+  IN INT32   Y,
+  IN UINT32  Color
+  )
+{
+  INT32  W = 14;
+  INT32  H = 8;
+  INT32  I;
+
+  for (I = 0; I < H; I++) {
+    INT32 Span = W - (W - 3) * I / (H - 1);
+    if (Span < 1) {
+      Span = 1;
+    }
+    ArmdeckUiFillRect (X + (W - Span) / 2, Y + I, Span, 1, Color);
+  }
+}
+
+STATIC VOID
+UiDdDrawSelectorValue (
+  IN CONST CHAR8  *SelectedText
+  )
+{
+  UINT32 Fill = mDd.Expanded ? ARMDECK_UI_ELEV : ARMDECK_UI_CARD;
+  UINT32 Thick = mDd.Expanded ? 2 : 1;
+  CHAR8  Clipped[UI_TEXT_LEN];
+
+  if ((mDd.ValW == 0) || (mDd.SelH <= 2 * Thick)) {
+    return;
+  }
+  ArmdeckUiFillRect ((INT32)mDd.ValX, (INT32)(mDd.SelY + Thick),
+                     (INT32)mDd.ValW, (INT32)(mDd.SelH - 2 * Thick), Fill);
+  if ((SelectedText == NULL) || (SelectedText[0] == '\0')) {
+    return;
+  }
+  ArmdeckUiClip (SelectedText, ARMDECK_UI_PX_LIST, mDd.ValW, Clipped,
+                 sizeof (Clipped));
+  if (Clipped[0] != '\0') {
+    ArmdeckUiText ((INT32)mDd.ValX, (INT32)mDd.ValY, ARMDECK_UI_PX_LIST,
+                   ARMDECK_UI_TEXT, Clipped);
+  }
+}
+
+STATIC VOID
+UiDdDrawSelector (
+  IN CONST CHAR8  *Label,
+  IN CONST CHAR8  *SelectedText
+  )
+{
+  CONST CHAR8 *Lbl = ((Label != NULL) && (Label[0] != '\0')) ? Label
+                                                              : "启动选项";
+  UINT32       LblW;
+  UINT32       ArrowW = 14;
+  UINT32       ArrowH = 8;
+  UINT32       TextX;
+  UINT32       TextY;
+  UINT32       ArrowX;
+  UINT32       ArrowY;
+  UINT32       LabelY;
+
+  UiDrawRowCard ((INT32)mDd.ColX, (INT32)mDd.SelY, (INT32)mDd.ColW,
+                 (INT32)mDd.SelH, (INT32)mDd.Radius, mDd.Expanded);
+
+  LblW    = ArmdeckUiTextWidth (ARMDECK_UI_PX_BODY, Lbl);
+  TextX   = mDd.ColX + mDd.ListPad + mDd.ListPad;
+  LabelY  = mDd.SelY + (mDd.SelH > ARMDECK_UI_PX_BODY
+                            ? (mDd.SelH - ARMDECK_UI_PX_BODY) / 2
+                            : 0);
+  ArmdeckUiText ((INT32)TextX, (INT32)LabelY, ARMDECK_UI_PX_BODY,
+                 ARMDECK_UI_MUTED, Lbl);
+
+  ArrowX = TextX + LblW + 12;
+  ArrowY = mDd.SelY + (mDd.SelH > ArrowH ? (mDd.SelH - ArrowH) / 2 : 0);
+  UiDdDrawChevron ((INT32)ArrowX, (INT32)ArrowY,
+                   mDd.Expanded ? ARMDECK_UI_FOCUS : ARMDECK_UI_MUTED);
+
+  mDd.ValX = ArrowX + ArrowW + 12;
+  if (mDd.ValX >= mDd.ColX + mDd.ColW - mDd.ListPad) {
+    mDd.ValW = 0;
+  } else {
+    mDd.ValW = mDd.ColX + mDd.ColW - mDd.ListPad - mDd.ValX;
+  }
+  mDd.ValY = mDd.SelY + (mDd.SelH > ARMDECK_UI_PX_LIST
+                              ? (mDd.SelH - ARMDECK_UI_PX_LIST) / 2
+                              : 0);
+  UiDdDrawSelectorValue (SelectedText);
+  (void)TextY;
+}
+
+STATIC VOID
+UiDdSetPageList (
+  IN CONST ARMDECK_UI_DROPDOWN  *Cfg
+  )
+{
+  UINT32 i;
+
+  mPage.ListX  = mDd.ColX;
+  mPage.ListY  = mDd.ListY;
+  mPage.ListW  = mDd.ColW;
+  mPage.ListH  = mDd.ListH;
+  mPage.RowTop = mDd.ListY + mDd.ListPad;
+  mPage.Pitch  = mDd.Pitch;
+  mPage.RowH   = mDd.RowH;
+  mPage.Top    = 0;
+  mPage.Visible = Cfg->Visible;
+  mRowCount    = Cfg->Visible;
+  mRowSel      = (Cfg->Selection < Cfg->Visible) ? Cfg->Selection : 0;
+
+  mLayout.list_x  = (int)mDd.ColX;
+  mLayout.list_y  = (int)mDd.ListY;
+  mLayout.list_w  = (int)mDd.ColW;
+  mLayout.list_h  = (int)mDd.ListH;
+  mLayout.row_top = (int)(mDd.ListY + mDd.ListPad);
+  mLayout.pitch   = (int)mDd.Pitch;
+  mLayout.row_h   = (int)mDd.RowH;
+
+  ZeroMem (mRowLabel, sizeof (mRowLabel));
+  ZeroMem (mRowAccent, sizeof (mRowAccent));
+  ZeroMem (mRowOn, sizeof (mRowOn));
+  for (i = 0; i < Cfg->Visible && i < UI_MAX_ROWS; i++) {
+    ArmdeckUiSetRow (i,
+                     ((Cfg->Labels != NULL) && (Cfg->Labels[i] != NULL))
+                         ? Cfg->Labels[i]
+                         : "",
+                     (Cfg->Accents != NULL) ? Cfg->Accents[i]
+                                            : ARMDECK_UI_CYAN);
+    mRowOn[i] = FALSE;
+  }
+}
+
+STATIC VOID
+UiDdDrawList (
+  IN CONST ARMDECK_UI_DROPDOWN  *Cfg,
+  IN BOOLEAN                     DrawCard
+  )
+{
+  UINT32 i;
+
+  if ((mDd.ListH == 0) || (Cfg->Visible == 0)) {
+    return;
+  }
+  if (DrawCard) {
+    ArmdeckUiCard ((INT32)mDd.ColX, (INT32)mDd.ListY, (INT32)mDd.ColW,
+                   (INT32)mDd.ListH);
+  }
+  UiDdSetPageList (Cfg);
+  for (i = 0; i < Cfg->Visible; i++) {
+    UiDrawListRow (i, i == Cfg->Selection);
+  }
+  ArmdeckUiScrollBarFor (0, Cfg->Visible, Cfg->Total, Cfg->WindowTop);
+}
+
+STATIC VOID
+UiDdDrawDesc (
+  IN CONST ARMDECK_UI_DROPDOWN  *Cfg
+  )
+{
+  INT32 X;
+  INT32 Y;
+  INT32 W;
+  INT32 H;
+  INT32 Pad;
+
+  if ((mDd.ListH == 0) || (Cfg->SelectedDesc == NULL) ||
+      (Cfg->SelectedDesc[0] == '\0')) {
+    return;
+  }
+  ArmdeckUiCard ((INT32)mDd.ColX, (INT32)mDd.ListY, (INT32)mDd.ColW,
+                 (INT32)mDd.ListH);
+  Pad = (INT32)mDd.ListPad;
+  X   = (INT32)mDd.ColX + Pad;
+  Y   = (INT32)mDd.ListY + Pad;
+  W   = (INT32)mDd.ColW - 2 * Pad;
+  H   = mDd.ListH > (UINT32)(2 * Pad + UI_FONT_H) ? (INT32)mDd.ListH - 2 * Pad : 0;
+  if ((W < 48) || (H <= 0)) {
+    return;
+  }
+  ArmdeckUiText (X, Y, ARMDECK_UI_PX_BODY, ARMDECK_UI_CYAN,
+                 ArmdeckMenuLangIsEnglish () ? "Info" : "说明");
+  ArmdeckUiFillRect (X, Y + (INT32)UI_FONT_H + 4, W, 1, ARMDECK_UI_EDGE);
+  UiDrawWrappedText (X, Y + (INT32)UI_FONT_H + (INT32)mPage.LinePitch + 4,
+                     ARMDECK_UI_PX_BODY, ARMDECK_UI_TEXT, (UINT32)W,
+                     (INT32)mDd.ListY + (INT32)mDd.ListH - Pad,
+                     Cfg->SelectedDesc);
+}
+
+VOID
+ArmdeckUiDropdownShow (
+  IN OPTION_MENU_INFO         *OptionMenuInfo,
+  IN CONST ARMDECK_UI_DROPDOWN *Cfg
+  )
+{
+  UINT32 W = 0;
+  UINT32 H = 0;
+  UINT32 Bottom;
+  UINT32 Gap;
+
+  (VOID)OptionMenuInfo;
+  if ((Cfg == NULL) || (Cfg->Title == NULL)) {
+    return;
+  }
+  UiGetScreen (&W, &H);
+  if ((W == 0) || (H == 0)) {
+    return;
+  }
+
+  UiPageBeginEx (Cfg->Title, ARMDECK_UI_PX_TITLE, Cfg->Subtitle, NULL,
+                 Cfg->Footer, Cfg->FooterRight, 0, 0, FALSE, 0);
+  if (!mPage.Valid) {
+    return;
+  }
+
+  ZeroMem (&mDd, sizeof (mDd));
+  UiDdComputeCol (W, mPage.Margin, &mDd.ColX, &mDd.ColW);
+  mDd.SelY     = mPage.HdrH + mPage.ContentGap;
+  mDd.SelH     = UiDdSelectorHeight ((UINT32)mLayout.row_h);
+  mDd.ListPad  = (UINT32)mLayout.list_pad;
+  mDd.RowH     = (UINT32)mLayout.row_h;
+  mDd.Pitch    = (UINT32)mLayout.pitch;
+  mDd.Radius   = (UINT32)mLayout.radius;
+  mDd.RowRadius = (UINT32)mLayout.row_radius;
+  Gap          = (UINT32)mLayout.row_gap;
+  if (Gap < 8) {
+    Gap = 8;
+  }
+  mDd.ListY    = mDd.SelY + mDd.SelH + Gap;
+  Bottom       = (H > mPage.FtrH + mPage.BottomGap)
+                     ? (H - mPage.FtrH - mPage.BottomGap)
+                     : mDd.ListY;
+  if (Cfg->Expanded) {
+    /* 列表只包住当前可见行，不占满剩余屏幕高度。 */
+    UINT32 TightH = mDd.ListPad * 2 + mDd.RowH;
+    if (Cfg->Visible > 1) {
+      TightH += (Cfg->Visible - 1) * mDd.Pitch;
+    }
+    mDd.ListH = (Bottom > mDd.ListY) ? (Bottom - mDd.ListY) : 0;
+    if (mDd.ListH > TightH) {
+      mDd.ListH = TightH;
+    }
+  } else {
+    UINT32 DescH = mDd.ListPad * 2 + UI_FONT_H + 8 +
+                   3 * (UINT32)mPage.LinePitch;
+    UINT32 Avail = (Bottom > mDd.ListY) ? (Bottom - mDd.ListY) : 0;
+    mDd.ListH = (Avail > DescH) ? DescH : Avail;
+  }
+  mDd.Expanded = Cfg->Expanded;
+  mDd.Shown    = Cfg->Visible;
+  mDd.Total    = Cfg->Total;
+  mDd.Top      = Cfg->WindowTop;
+  mDd.Sel      = Cfg->Selection;
+  mDd.Valid    = TRUE;
+
+  UiDdDrawSelector (Cfg->SelectorLabel, Cfg->SelectedText);
+  if (mDd.Expanded) {
+    UiDdDrawList (Cfg, TRUE);
+  } else {
+    UiDdDrawDesc (Cfg);
+  }
+  mPage.Active = TRUE;
+  mSelected    = Cfg->Selection;
+}
+
+VOID
+ArmdeckUiDropdownHighlight (
+  IN UINT32       OldSel,
+  IN UINT32       NewSel,
+  IN CONST CHAR8  *SelectedText
+  )
+{
+  if (!mDd.Valid || !mDd.Expanded) {
+    return;
+  }
+  UiDdDrawSelectorValue (SelectedText);
+  if ((OldSel < mDd.Shown) && (OldSel < UI_MAX_ROWS)) {
+    UiDrawListRow (OldSel, FALSE);
+  }
+  if ((NewSel < mDd.Shown) && (NewSel < UI_MAX_ROWS)) {
+    UiDrawListRow (NewSel, TRUE);
+  }
+  ArmdeckUiScrollBarFor (0, mDd.Shown, mDd.Total, mDd.Top);
+  mDd.Sel   = NewSel;
+  mSelected = NewSel;
+}
+
+VOID
+ArmdeckUiDropdownRedrawList (
+  IN CONST ARMDECK_UI_DROPDOWN  *Cfg
+  )
+{
+  if ((Cfg == NULL) || !mDd.Valid || !mDd.Expanded) {
+    return;
+  }
+  mDd.Top   = Cfg->WindowTop;
+  mDd.Sel   = Cfg->Selection;
+  mDd.Shown = Cfg->Visible;
+  mDd.Total = Cfg->Total;
+  UiDdDrawSelectorValue (Cfg->SelectedText);
+  UiDdDrawList (Cfg, TRUE);
+  mSelected = Cfg->Selection;
+}
+
+/* ---- 主菜单行内下拉浮层 ------------------------------------------------- */
+
+STATIC VOID
+UiPopDrawRow (
+  IN UINT32  Slot,
+  IN BOOLEAN Selected
+  )
+{
+  UINT32       Idx;
+  CHAR8        Clipped[UI_TEXT_LEN];
+  INT32        X;
+  INT32        Y;
+  INT32        W;
+  INT32        Row;
+
+  if (!mPop.Valid) {
+    return;
+  }
+  Idx = mPop.First + Slot;
+  if (Idx >= mPop.Count) {
+    return;
+  }
+  X   = mPop.X + mPop.Pad;
+  Y   = mPop.Y + mPop.Pad + (INT32)Slot * mPop.Pitch;
+  W   = mPop.W - 2 * mPop.Pad;
+  Row = mPop.ItemH;
+
+  ArmdeckUiFillRect (mPop.X + 2, Y, mPop.W - 4, Row, ARMDECK_UI_PANEL);
+  if (Selected) {
+    ArmdeckUiRoundRect (X, Y, W, Row, 8, ARMDECK_UI_ELEV);
+    UiRoundRectOutline (X, Y, W, Row, 8, 1, ARMDECK_UI_FOCUS);
+  }
+  ArmdeckUiClip ((mPop.Labels[Idx] != NULL) ? mPop.Labels[Idx] : "",
+                 ARMDECK_UI_PX_LIST, (UINT32)(W - 24), Clipped,
+                 sizeof (Clipped));
+  ArmdeckUiText (X + 12, Y + (Row - (INT32)ARMDECK_UI_PX_LIST) / 2,
+                 ARMDECK_UI_PX_LIST, ARMDECK_UI_TEXT, Clipped);
+}
+
+STATIC VOID
+UiPopDrawPanel (
+  VOID
+  )
+{
+  UINT32 I;
+
+  if (!mPop.Valid) {
+    return;
+  }
+  ArmdeckUiRoundRect (mPop.X - 1, mPop.Y - 1, mPop.W + 2, mPop.H + 2, 11,
+                      ARMDECK_UI_EDGE);
+  ArmdeckUiRoundRect (mPop.X, mPop.Y, mPop.W, mPop.H, 10, ARMDECK_UI_PANEL);
+  for (I = 0; I < mPop.Visible; I++) {
+    UiPopDrawRow (I, (mPop.First + I) == mPop.Sel);
+  }
+}
+
+STATIC VOID
+UiPopComputeAndDraw (
+  IN CONST CHAR8 *const *Labels,
+  IN UINT32             Count,
+  IN UINT32             Sel
+  )
+{
+  INT32 ItemH;
+  INT32 Pad;
+  INT32 Pitch;
+  INT32 W;
+  INT32 H;
+  INT32 X;
+  INT32 Y;
+  UINT32 i;
+
+  ItemH = mDdCtrlH;
+  if (ItemH < 56) {
+    ItemH = 56;
+  }
+  if (ItemH > 76) {
+    ItemH = 76;
+  }
+  Pad   = 6;
+  Pitch = ItemH + 2;
+  W     = mDdCtrlW;
+  if (W < 220) {
+    W = 220;
+  }
+  if (W > mDdListW - 16) {
+    W = mDdListW - 16;
+  }
+  if (W < 80) {
+    W = 80;
+  }
+  X = mDdCtrlX;
+  if (X + W > mDdListX + mDdListW - 4) {
+    X = mDdListX + mDdListW - 4 - W;
+  }
+  if (X < mDdListX + 4) {
+    X = mDdListX + 4;
+  }
+
+  mPop.Pad   = Pad;
+  mPop.ItemH = ItemH;
+  mPop.Pitch = Pitch;
+  mPop.X     = X;
+  mPop.Y     = mDdListY + 4;
+  mPop.W     = W;
+  mPop.Count = Count;
+  mPop.Sel   = Sel;
+  mPop.Visible = (Count < 4) ? Count : 4;
+  mPop.H = Pad * 2 + (INT32)(mPop.Visible - 1) * Pitch + ItemH;
+
+  Y = mDdCtrlY + mDdCtrlH + 4;
+  if (Y + mPop.H > mDdListY + mDdListH - 4) {
+    Y = mDdCtrlY - 4 - mPop.H;
+  }
+  if (Y < mDdListY + 4) {
+    Y = mDdListY + 4;
+  }
+  mPop.Y = Y;
+  for (i = 0; i < Count; i++) {
+    mPop.Labels[i] = Labels[i];
+  }
+  mPop.First = (UINT32)UiWindowClamp (0, (int)mPop.Visible, (int)Count,
+                                      (int)Sel);
+  mPop.Valid = TRUE;
+  UiPopDrawPanel ();
+}
+
+VOID
+ArmdeckUiMenuInlinePopupShow (
+  IN CONST CHAR8 *const *Labels,
+  IN UINT32             Count,
+  IN UINT32             Sel,
+  IN BOOLEAN            RedrawAll
+  )
+{
+  UINT32 OldSel;
+  UINT32 NewFirst;
+
+  if ((Labels == NULL) || (Count == 0) || (mDdCtrlW <= 0) ||
+      (mDdListW <= 0)) {
+    return;
+  }
+  if (Count > UI_MAX_ROWS) {
+    Count = UI_MAX_ROWS;
+  }
+  if (Sel >= Count) {
+    Sel = 0;
+  }
+
+  /* 首次打开、扫描占位 -> 结果列表、控件/数量变化：重新计算整个浮层几何。 */
+  if (RedrawAll || !mPop.Valid || (mPop.Count != Count)) {
+    UiPopComputeAndDraw (Labels, Count, Sel);
+    return;
+  }
+
+  OldSel   = mPop.Sel;
+  NewFirst = (UINT32)UiWindowClamp (0, (int)mPop.Visible, (int)Count,
+                                    (int)Sel);
+  if (NewFirst != mPop.First) {
+    UINT32 i;
+
+    mPop.Sel   = Sel;
+    mPop.First = NewFirst;
+    mPop.Count = Count;
+    for (i = 0; i < Count; i++) {
+      mPop.Labels[i] = Labels[i];
+    }
+    UiPopDrawPanel ();
+    return;
+  }
+  if (Sel == OldSel) {
+    return;
+  }
+  mPop.Sel = Sel;
+  if ((OldSel >= mPop.First) && (OldSel < mPop.First + mPop.Visible)) {
+    UiPopDrawRow (OldSel - mPop.First, FALSE);
+  }
+  if ((Sel >= mPop.First) && (Sel < mPop.First + mPop.Visible)) {
+    UiPopDrawRow (Sel - mPop.First, TRUE);
+  }
+}
+
+VOID
+ArmdeckUiMenuInlinePopupClose (
+  IN CONST CHAR8  *NewValue
+  )
+{
+  if (!mPop.Valid) {
+    return;
+  }
+  mPop.Valid = FALSE;
+  if (NewValue != NULL) {
+    AsciiStrnCpyS (mDdValue, sizeof (mDdValue), NewValue,
+                   sizeof (mDdValue) - 1);
+  }
+  /* 浮层只覆盖列表卡片内部：重画整张列表卡（底色 + 行 + 滚动条）即可，
+   * 不整页重绘，避免闪烁，也不会留下黑块。 */
+  if (mPage.Valid && mPage.Active && (mPage.Visible != 0)) {
+    UINT32 Sel = (mSelected != 0xFFFFFFFFu) ? mSelected : 0;
+    UINT32 End = mPage.Top + mPage.Visible;
+    UINT32 Index;
+
+    ArmdeckUiFillRect ((INT32)mPage.ListX + 2, (INT32)mPage.ListY + 2,
+                       (INT32)mPage.ListW - 4, (INT32)mPage.ListH - 4,
+                       ARMDECK_UI_PANEL);
+    if (End > mRowCount) {
+      End = mRowCount;
+    }
+    for (Index = mPage.Top; Index < End; Index++) {
+      UiDrawListRow (Index, Index == Sel);
+    }
+    UiDrawScrollBar ();
+  }
 }
 
 BOOLEAN

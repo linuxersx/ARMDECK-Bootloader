@@ -67,6 +67,8 @@ typedef struct {
 
 STATIC ARMDECK_MENU_SETTINGS mArmdeckSettings = { 1, 0, 0, 0, 0 };
 STATIC ARMDECK_BOOT_SOURCE   mArmdeckOneShotSource = ARMDECK_BOOT_SOURCE_ANDROID;
+/* 设置页当前/最近高亮项：切开关刷新、从还原确认页返回时保留。 */
+STATIC UINT32               mArmdeckSettingsSel;
 STATIC BOOLEAN               mArmdeckSettingsLoaded = FALSE;
 STATIC BOOLEAN               mArmdeckPersistLoaded = FALSE;
 STATIC BOOLEAN               mArmdeckLangFromNv = FALSE;
@@ -698,9 +700,18 @@ STATIC CONST CHAR8 *mArmdeckSettingsDescEn[] = {
 EFI_STATUS
 ArmdeckMenuShowSettingsScreen (OPTION_MENU_INFO *OptionMenuInfo)
 {
+  UINT32 PrevType = OptionMenuInfo->Info.MenuType;
+  UINT32 KeepSel  = 0;
+
   ArmdeckMenuLoadSettings ();
   /* 进设置页前先把 misc 里的副本读回来（幂等），保证显示的是真实值。 */
   ArmdeckMenuLoadPersistedSettings ();
+  if (PrevType == DISPLAY_MENU_ARMDECK_SETTINGS) {
+    KeepSel = OptionMenuInfo->Info.OptionIndex;
+  } else if (PrevType == DISPLAY_MENU_ARMDECK_RESET) {
+    KeepSel = mArmdeckSettingsSel;
+  }
+  mArmdeckSettingsSel = KeepSel;
   ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
 
   OptionMenuInfo->Info.MenuType = DISPLAY_MENU_ARMDECK_SETTINGS;
@@ -769,8 +780,10 @@ ArmdeckMenuShowSettingsScreen (OPTION_MENU_INFO *OptionMenuInfo)
                                 : mArmdeckSettingsDescZh;
       Cfg.DescCount   = ARRAY_SIZE (mArmdeckSettingsDescZh);
       Cfg.DescHeading = English ? "Info" : "说明";
+      Cfg.Selection   = KeepSel;
       (VOID)ArmdeckUiMenuShow (OptionMenuInfo, Menu,
                                ARRAY_SIZE (mArmdeckSettingsMenuZh), &Cfg);
+      mArmdeckSettingsSel = OptionMenuInfo->Info.OptionIndex;
     }
   }
 
@@ -898,6 +911,9 @@ ArmdeckMenuShowResetScreen (OPTION_MENU_INFO *OptionMenuInfo)
   CHAR8          Title[128];
   ARMDECK_UI_MENU Cfg;
 
+  if (OptionMenuInfo->Info.MenuType == DISPLAY_MENU_ARMDECK_SETTINGS) {
+    mArmdeckSettingsSel = OptionMenuInfo->Info.OptionIndex;
+  }
   ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
   OptionMenuInfo->Info.MenuType = DISPLAY_MENU_ARMDECK_RESET;
 

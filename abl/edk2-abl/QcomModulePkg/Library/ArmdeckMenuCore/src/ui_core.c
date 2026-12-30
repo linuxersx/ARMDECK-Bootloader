@@ -142,8 +142,15 @@ UiLayoutCompute (int w, int h, int title_px, int sub_lines, int rows,
   list_gap  = UiClampInt (UiRatio (short_edge, UI_PCT_LIST_GAP),
                           UI_LIST_GAP_MIN, UI_LIST_GAP_MAX);
 
-  /* b410/b417: 行高、行距固定；行数放不下只滚动，不压缩行距。 */
-  out->row_h = UI_PX_LIST + 2 * row_pad_v;
+  /* 行卡片高度对齐 Picker / Recovery：短边 9.2%（1080 短边 = 99px），
+   * 不低于旧的最小行高，高分屏由 UI_ROW_PITCH_MAX 兜底。
+   * 行数放不下只滚动，不压缩行距。 */
+  {
+    int old_row_h = UI_PX_LIST + 2 * row_pad_v;
+    int target_h  = UiRatio (short_edge, UI_PCT_ROW_H);
+
+    out->row_h = UiClampInt (target_h, old_row_h, UI_ROW_PITCH_MAX);
+  }
   min_pitch  = UI_PX_LIST + 2 * UiMaxInt (UI_ROW_PAD_MIN, row_gap / 2);
   out->pitch = UiClampInt (out->row_h + list_gap, min_pitch, UI_ROW_PITCH_MAX);
 

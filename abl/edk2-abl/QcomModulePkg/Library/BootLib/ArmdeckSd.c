@@ -272,6 +272,7 @@ UINT32  mSdDiskTotal;           /* b483: 整盘 BlockIo 数（不含 U 盘） */
 UINT32  mSdDiskSd;              /* b483: 其中 DevicePath 指认成 SD 的个数 */
 UINT64  mSdFallbackBytes;       /* b483: 兜底候选容量（只做诊断，不 latch） */
 BOOLEAN mSdConfirmed;           /* b483: mSdXblBlockIo 是真卡（第一轮命中） */
+STATIC BOOLEAN mSdProbeFailed;  /* 本次启动探测已失败，后续调用直接返回 */
 UINT32  mSdPostFbConnects;      /* b483: fastboot 起来之后的定向重连次数 */
 UINT32  mSdFixScanMb;
 UINT32  mSdFixDataHits;
@@ -1573,6 +1574,22 @@ ArmdeckSdStorageConnectTarget (
   return FALSE;
 }
 
+BOOLEAN
+ArmdeckSdIsReady (
+  VOID
+  )
+{
+  return (mSdXblBlockIo != NULL) && mSdConfirmed;
+}
+
+VOID
+ArmdeckSdResetProbe (
+  VOID
+  )
+{
+  mSdProbeFailed = FALSE;
+}
+
 UINT32
 ArmdeckSdBringUp (
   VOID
@@ -1600,6 +1617,9 @@ ArmdeckSdBringUp (
     mSdXblBlockIo = NULL;
     mSdXblBytes   = 0;
     mSdXblFatLba  = 0;
+  }
+  if (mSdProbeFailed) {
+    return 0;
   }
 
   /* b380: 从干净状态开始 —— 调用方（比如「浏览 ESP」挂载过 U 盘）可能留下
@@ -1697,6 +1717,13 @@ ArmdeckSdBringUp (
       break;
     }
     gBS->Stall (50000);
+  }
+
+  if ((mSdXblBlockIo != NULL) && mSdConfirmed) {
+    mSdProbeFailed = FALSE;
+  } else {
+    /* 本次启动已确认无卡：后续调用立即返回，避免每次重复 30 轮 ConnectController。 */
+    mSdProbeFailed = TRUE;
   }
 
   DEBUG ((DEBUG_INFO,

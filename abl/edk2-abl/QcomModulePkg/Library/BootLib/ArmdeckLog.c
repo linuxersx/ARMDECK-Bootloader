@@ -456,6 +456,13 @@ ArmdeckLogWriteSdNow (
     return;
   }
 
+  /* 只有 SD 已确认可用时才写日志；没有卡时不在这里重新初始化 SD，避免
+   * 每次写日志都跑满 SD 探测重试。 */
+  if (!ArmdeckSdIsReady ()) {
+    DEBUG ((EFI_D_INFO, "ArmdeckLogDumpToSd: SD not ready, skip\n"));
+    return;
+  }
+
   /* b365: 日志永远写到 SD —— 如果此前浏览 U 盘把 FAT 的 BlockIo 切到 U 盘，
    * 这里先切回 SD，别把 ABLLOG.TXT 写到 U 盘上。 */
   ArmdeckSdSetBlockIo (NULL);
@@ -464,9 +471,8 @@ ArmdeckLogWriteSdNow (
    * When the menu already powered and bound the card, skip the cmd_db walk
    * (which reads the UFS partition table) and just reuse the saved handle. */
   /* RPMh 供电在 SM8750 上写 RSC 寄存器会黑屏，这里不再调用；卡上电量与
-   * 固件驱动状态由 ArmdeckSdBringUp 负责。 */
+   * 固件驱动状态由 Boot 路径的 ArmdeckSdBringUp() 负责。 */
   Power = 0;
-  (VOID)ArmdeckSdBringUp ();
 
   /* v225: write through our own FAT instead of the firmware SimpleFileSystem
    * writer. The firmware FAT write driver is broken on this platform (it cannot

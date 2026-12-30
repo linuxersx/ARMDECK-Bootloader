@@ -17,6 +17,10 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <Library/ArmdeckLog.h>
 #include <Library/ArmdeckModel.h>
+#include "AutoGen.h"
+#include <Protocol/BlockIo.h>
+#include <Library/PartitionTableUpdate.h>
+#include <Library/ArmdeckGamepad.h>
 #include <Library/ArmdeckSd.h>
 #include <Library/ArmdeckSettings.h>
 #include <Library/BaseLib.h>
@@ -51,6 +55,7 @@ STATIC EFI_GUID      mModelGuid = { 0x882f8c2b, 0x9646, 0x435f,
                                     { 0x8d, 0xe5, 0xf2, 0x08, 0xff, 0x80, 0xc1, 0xbd } };
 
 STATIC VOID ArmdeckModelAdd (CONST CHAR8 *Model);
+STATIC VOID ArmdeckModelSave (CONST CHAR8 *Model);
 
 STATIC CONST UINT8   mModelFdtMagic[4] = { 0xD0, 0x0D, 0xFE, 0xED };
 STATIC CONST CHAR16 *mModelImgPaths[] = { L"\\KERNEL", L"\\boot\\Image",
@@ -184,8 +189,135 @@ ArmdeckModelAddFromDtb (VOID *Buf, UINTN Size)
   ArmdeckModelAdd (M);
 }
 
+STATIC EFI_BLOCK_IO_PROTOCOL *
+ModelFindPart (
+  IN CONST CHAR16 *Name
+  )
+{
+  UINT32 Lun, j;
+  for (Lun = 0; Lun < GetMaxLuns (); Lun++) {
+    for (j = 0; (j < Ptable[Lun].MaxHandles) && (j < MAX_NUM_PARTITIONS); j++) {
+      EFI_PARTITION_ENTRY *Pe = NULL;
+      if (EFI_ERROR (gBS->HandleProtocol (Ptable[Lun].HandleInfoList[j].Handle,
+                                          &gEfiPartitionRecordGuid, (VOID **)&Pe)) ||
+          (Pe == NULL)) continue;
+      if (StrCmp ((CHAR16 *)Name, Pe->PartitionName) == 0) {
+        return Ptable[Lun].HandleInfoList[j].BlkIo;
+      }
+    }
+  }
+  return NULL;
+}
+
+STATIC BOOLEAN
+ModelMapProject (CONST CHAR8 *Proj, CHAR8 *Out, UINTN Size)
+{
+  if (AsciiStrStr (Proj, "Odin3") != NULL) {
+    AsciiStrCpyS (Out, Size, (AsciiStrStr (Proj, "Portal") != NULL) ?
+                  "AYN Odin 3 Portal" : "AYN Odin 3");
+    return TRUE;
+  }
+  return FALSE;
+}
+
+STATIC BOOLEAN
+ModelDetectFromPart (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR8        *Out,
+  IN  UINTN         Size
+  )
+{
+  EFI_BLOCK_IO_PROTOCOL *Bio;
+  UINT8 *Buf, *Probe;
+  CONST UINTN Chunk = 1024 * 1024;
+  UINT64 Total, Off = 0;
+  UINTN Carried = 0;
+  CHAR8 Proj[32];
+
+  Bio = ModelFindPart (PartName);
+  if ((Bio == NULL) || (Bio->Media == NULL) || (Bio->Media->BlockSize == 0)) {
+    return FALSE;
+  }
+  Total = (Bio->Media->LastBlock + 1) * Bio->Media->BlockSize;
+  Buf = AllocatePool (Chunk + 256);
+  if (Buf == NULL) {
+    return FALSE;
+  }
+  while (Off < Total && Out[0] == '\0') {
+    UINTN ReadLen = (UINTN)((Total - Off > Chunk) ? Chunk : (Total - Off));
+    UINTN ScanLen, i;
+    if (EFI_ERROR (Bio->ReadBlocks (Bio, Bio->Media->MediaId,
+                                    Off / Bio->Media->BlockSize,
+                                    ReadLen, Buf + Carried))) {
+      break;
+    }
+    ScanLen = Carried + ReadLen;
+    for (i = 0; i + 4 < ScanLen && Out[0] == '\0'; i++) {
+      if (Buf[i] >= 0x20 && Buf[i] <= 0x7E &&
+          (i == 0 || !(Buf[i-1] >= 0x20 && Buf[i-1] <= 0x7E))) {
+        UINTN st = i, en = i;
+        while (en < ScanLen && Buf[en] >= 0x20 && Buf[en] <= 0x7E) {
+          en++;
+        }
+        if (en - st >= 8 && en - st < 200) {
+          CHAR8 Tmp[200];
+          UINTN n = en - st;
+          CopyMem (Tmp, Buf + st, n);
+          Tmp[n] = '\0';
+          Probe = (UINT8 *)AsciiStrStr (Tmp, "eng.");
+          if (Probe == NULL) {
+            Probe = (UINT8 *)AsciiStrStr (Tmp, "odel=");
+            if (Probe != NULL) Probe += 5;
+          } else {
+            Probe += 4;
+          }
+          if (Probe != NULL) {
+            UINTN k = 0;
+            while (Probe[k] && Probe[k] != '.' && Probe[k] != ':' &&
+                   Probe[k] != '!' && Probe[k] != ' ' &&
+                   k < sizeof (Proj) - 1) {
+              Proj[k] = (CHAR8)Probe[k];
+              k++;
+            }
+            Proj[k] = '\0';
+            (VOID)ModelMapProject (Proj, Out, Size);
+          }
+        }
+        i = en;
+      }
+    }
+    if (ScanLen > 256) {
+      CopyMem (Buf, Buf + ScanLen - 256, 256);
+      Carried = 256;
+    } else {
+      Carried = ScanLen;
+    }
+    Off += ReadLen;
+  }
+  FreePool (Buf);
+  return (Out[0] != '\0');
+}
+
+BOOLEAN
+ArmdeckModelDetectInternal (OUT CHAR8 *Out, IN UINTN Size)
+{
+  static CONST CHAR16 *Names[] = {
+    L"init_boot_a", L"vendor_boot_a", L"init_boot_b", L"vendor_boot_b"
+  };
+  UINTN i;
+
+  if ((Out == NULL) || (Size == 0)) {
+    return FALSE;
+  }
+  Out[0] = '\0';
+  for (i = 0; i < ARRAY_SIZE (Names) && Out[0] == '\0'; i++) {
+    (VOID)ModelDetectFromPart (Names[i], Out, Size);
+  }
+  return (Out[0] != '\0');
+}
+
 VOID
-ArmdeckModelGetSelected (CHAR8 *Out, UINTN Size)
+ArmdeckModelGetSelectedNv (CHAR8 *Out, UINTN Size)
 {
   CHAR8 Buf[ARMDECK_MODEL_NAME];
   UINTN Sz = sizeof (Buf);
@@ -200,11 +332,26 @@ ArmdeckModelGetSelected (CHAR8 *Out, UINTN Size)
     Buf[ARMDECK_MODEL_NAME - 1] = '\0';
     AsciiStrCpyS (Out, Size, Buf);
   }
+}
+
+VOID
+ArmdeckModelGetSelected (CHAR8 *Out, UINTN Size)
+{
+  if ((Out == NULL) || (Size == 0)) {
+    return;
+  }
+  ArmdeckModelGetSelectedNv (Out, Size);
 
   /* b483: NV 读不到（或为空）时用 misc 兜底副本。部分 XBL 的变量服务不落盘，
    * 只靠 NV 会让「每次开机都要重选机型」。 */
   if (Out[0] == '\0') {
     (VOID)ArmdeckSettingsLoadModel (Out, Size);
+  }
+  if (Out[0] == '\0') {
+    if (ArmdeckModelDetectInternal (Out, Size)) {
+      ArmdeckModelSave (Out);
+      ArmdeckLog ("[ABL] model: auto detected '%a'\n", Out);
+    }
   }
 }
 
@@ -254,6 +401,7 @@ ArmdeckModelClearSelected (VOID)
 
   mModelPick = 0;
   mModelTop  = 0;
+  ArmdeckGamepadReload ();
 }
 
 /* 枚举所有 SimpleFileSystem 卷：每个卷先扫 \KERNEL 等内核镜像，再扫
@@ -342,13 +490,23 @@ ArmdeckModelScan (VOID)
   /* 没有扫到 ROCKNIX 的 \KERNEL / \boot\grub\*.dtb 时，使用本 ABL 支持的
    * 全部机型全名兜底。名字必须和 DTS 的 model 完全一致，引导才能匹配 DTB。 */
   if (mModelCount == 0) {
-    ArmdeckModelAdd ("AYANEO Pocket Air Mini");
-    ArmdeckModelAdd ("Konkr Pocket Advance (BW03)");
-    ArmdeckModelAdd ("AYN Odin 3");
-    ArmdeckModelAdd ("AYN Odin 3 Portal");
-    ArmdeckModelAdd ("AYN Odin 2");
-    ArmdeckModelAdd ("AYN Odin 2 Portal");
-    ArmdeckModelAdd ("AYANEO Pocket ACE");
+    static CONST CHAR8 *AllModels[] = {
+      "AYANEO Pocket Air Mini", "Konkr Pocket Advance (BW03)",
+      "AYN Odin 3", "AYN Odin 3 Portal", "AYN Odin 2", "AYN Odin 2 Portal",
+      "AYN Odin 2 Mini", "AYN Thor", "AYANEO Pocket ACE", "AYANEO Pocket DMG",
+      "AYANEO Pocket DS", "AYANEO Pocket EVO", "AYANEO Pocket S 1K",
+      "AYANEO Pocket S 2K", "AYANEO Pocket S Mini", "Retroid Pocket 6",
+      "Retroid Pocket 6 TOP-DPAD", "Retroid Pocket Nova",
+      "AYANEO Pocket S2 (Pro)", "KONKR Pocket FIT", "KONKR Pocket FIT Elite",
+      "AYN Thor Lite", "MANGMI Air Y Pro", "MANGMI Pocket Max",
+      "Retroid Pocket 5", "Retroid Pocket 5 Visionox", "Retroid Pocket Flip2",
+      "Retroid Pocket Flip2 Visionox", "Retroid Pocket Mini",
+      "Retroid Pocket Mini V2",
+    };
+    UINTN mi;
+    for (mi = 0; mi < ARRAY_SIZE (AllModels); mi++) {
+      ArmdeckModelAdd (AllModels[mi]);
+    }
   }
 
   ArmdeckLog ("[ABL] model: found %u models\n", mModelCount);
@@ -569,6 +727,7 @@ ArmdeckModelPickAction (OPTION_MENU_INFO *OptionMenuInfo)
   }
   mModelPick = mModelTop + Index;
   ArmdeckModelSave (mModelNames[mModelPick]);
+  ArmdeckGamepadReload ();
   ArmdeckLog ("[ABL] model: selected '%a'\n", mModelNames[mModelPick]);
   VerifiedBootMenuRedrawMenu (OptionMenuInfo);
 }

@@ -217,6 +217,18 @@ ArmdeckSdBringUp (
   VOID
   );
 
+/** SD 是否已经在本次启动中确认可用（已拿到真卡 handle）。 */
+BOOLEAN
+ArmdeckSdIsReady (
+  VOID
+  );
+
+/** 清掉"本次启动无卡"缓存，让下一次 ArmdeckSdBringUp() 重新探测（菜单内插卡用）。 */
+VOID
+ArmdeckSdResetProbe (
+  VOID
+  );
+
 /**
  * b48: 收集卡上所有分区的起始 LBA（GPT/MBR，不判断文件系统类型）。调用方逐个
  * 用 ArmdeckFatMount() 判断是不是 FAT —— 日志要写到卡上每个 FAT 分区。

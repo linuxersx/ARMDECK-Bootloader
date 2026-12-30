@@ -1,6 +1,6 @@
 /** @file ArmdeckUiRender.h
 
-  GBA 靛蓝风格的图形化菜单渲染层（主菜单专用）。
+  Picker / Recovery 深色设计语言的图形化菜单渲染层（主菜单/设置/弹窗共用）。
 
   参考实现：armdeck-mtk/lk/lk-mt6785/boards/mt6785/boot_menu_ui.c
   （调色板 / 圆角矩形 / 渐变 / 页框 / 列表行 / 卡片）。这里只做外观，
@@ -23,19 +23,25 @@
  * 保持现有调用点不变。 */
 #include "ui_spec.h"
 
-/* ---- GBA indigo palette (0xAARRGGBB, alpha ignored) --------------------- */
+/* ---- Picker / Recovery dark palette (0xAARRGGBB, alpha ignored) --------- */
 #define ARMDECK_UI_BG        UI_BG        /* 页面底色 */
-#define ARMDECK_UI_PANEL     UI_PANEL     /* 卡片 / 列表填充 */
-#define ARMDECK_UI_EDGE      UI_EDGE      /* 边框 / 分隔线 */
-#define ARMDECK_UI_HDR_TOP   UI_HDR_TOP   /* 头栏渐变 */
-#define ARMDECK_UI_HDR_BOT   UI_HDR_BOT
-#define ARMDECK_UI_FTR       UI_FTR       /* 底部操作条 */
-#define ARMDECK_UI_SEL_TOP   UI_SEL_TOP   /* 选中条渐变 */
+#define ARMDECK_UI_PANEL     UI_PANEL     /* 卡片 / 面板表面 */
+#define ARMDECK_UI_CARD      UI_CARD      /* 行卡片 / 弹窗填充 */
+#define ARMDECK_UI_ELEV      UI_ELEV      /* 选中行 / 抬升层 */
+#define ARMDECK_UI_EDGE      UI_EDGE      /* 1px 边框 / 分隔线 */
+#define ARMDECK_UI_GLOW      UI_GLOW      /* 选中行外发光 */
+#define ARMDECK_UI_FOCUS     UI_FOCUS     /* 选中框 / 焦点描边 */
+#define ARMDECK_UI_ACCENT    UI_ACCENT    /* 主强调蓝 */
+#define ARMDECK_UI_HDR_TOP   UI_HDR_TOP   /* 头部渐变上端 */
+#define ARMDECK_UI_HDR_BOT   UI_HDR_BOT   /* 头部渐变下端 */
+#define ARMDECK_UI_FTR       UI_FTR       /* 底部提示区 */
+#define ARMDECK_UI_SEL_TOP   UI_SEL_TOP   /* 兼容旧渐变接口 */
 #define ARMDECK_UI_SEL_BOT   UI_SEL_BOT
-#define ARMDECK_UI_TEXT      UI_TEXT      /* 正文 */
-#define ARMDECK_UI_MUTED     UI_MUTED     /* 次要文字 */
-#define ARMDECK_UI_CYAN      UI_CYAN      /* GBA 青色强调 */
-#define ARMDECK_UI_ON_SEL    UI_ON_SEL    /* 选中条上的文字 */
+#define ARMDECK_UI_TEXT      UI_TEXT      /* 正文 / 选中行文字 */
+#define ARMDECK_UI_MUTED     UI_MUTED     /* 次要文字 / 未选中行 */
+#define ARMDECK_UI_DIM       UI_DIM       /* 三级文字 */
+#define ARMDECK_UI_CYAN      UI_CYAN      /* 次级青色强调 */
+#define ARMDECK_UI_ON_SEL    UI_ON_SEL    /* 选中行上的文字 */
 #define ARMDECK_UI_GREEN     UI_GREEN
 #define ARMDECK_UI_RED       UI_RED
 #define ARMDECK_UI_YELLOW    UI_YELLOW
@@ -144,13 +150,65 @@ typedef struct {
   UINT32                     Selection;     /* 初始高亮的选项序号 */
   UINT32                     ListRows;      /* 0=占满右列；>0=弹框式紧凑列表 */
   BOOLEAN                    Radio;         /* TRUE=单选圈标记 */
+  /* 行内下拉控件（主菜单「启动选项」用）：把指定可选项右侧画成
+   * 「值 + 下三角」小选择框，确认后在控件下方弹出小浮层列表。 */
+  BOOLEAN                    InlineDropdown;
+  UINT32                     DropdownOption; /* 可选项序号 */
+  CONST CHAR8               *DropdownValue;  /* 选择框当前值 */
 } ARMDECK_UI_MENU;
+
+/* 行内下拉浮层（只画浮层，不重画整页；浮层只覆盖列表卡内部）。 */
+VOID
+ArmdeckUiMenuInlinePopupShow (CONST CHAR8 *const *Labels, UINT32 Count,
+                              UINT32 Sel, BOOLEAN RedrawAll);
+
+VOID
+ArmdeckUiMenuInlinePopupClose (CONST CHAR8 *NewValue);
 
 /* 通用列表页：页框 + 左列表（42px）+ 右说明卡（30px）+ 可选设备信息卡 +
  * 页脚提示。只负责画；MenuType/Timeout 仍由调用方设置。返回选项数。 */
 UINT32
 ArmdeckUiMenuShow (OPTION_MENU_INFO *OptionMenuInfo, MENU_MSG_INFO *Menu,
                    UINT32 Count, CONST ARMDECK_UI_MENU *Cfg);
+
+/* ---- 下拉选择页（Picker / Recovery 风格）-------------------------------- */
+
+/* 启动选项等页面使用的整页下拉选择器：顶部选择框（标签 ▾ 当前值）+ 展开时
+ * 下方圆角列表；收起时在下方显示当前项的说明卡。只负责 UI，不执行任何动作。 */
+typedef struct {
+  CONST CHAR8        *Title;
+  CONST CHAR8        *Subtitle;
+  CONST CHAR8        *Footer;
+  CONST CHAR8        *FooterRight;
+  CONST CHAR8        *SelectorLabel; /* 如 "启动选项" */
+  CONST CHAR8        *SelectedText;  /* 当前选中项（显示在 ▾ 后面） */
+  CONST CHAR8        *SelectedDesc;  /* 收起状态显示的说明正文，可 NULL */
+  CONST CHAR8 *const *Labels;        /* 当前可见窗口的条目标签 */
+  CONST UINT32       *Accents;       /* 可选：每个条目的 ARGB 色标 */
+  UINT32              Visible;       /* Labels 条目数 */
+  UINT32              Total;         /* 全部条目数（驱动滚动条） */
+  UINT32              WindowTop;     /* 可见窗口首项下标 */
+  UINT32              Selection;     /* 可见窗口内高亮槽位 */
+  BOOLEAN             Expanded;      /* TRUE=展开列表，FALSE=只保留选择框+说明 */
+} ARMDECK_UI_DROPDOWN;
+
+/** 计算下拉页当前分辨率下能放多少行（SubLines 为副标题行数）。 */
+UINT32
+ArmdeckUiDropdownCapacity (UINT32 SubLines);
+
+/** 整页绘制下拉页（进入页面或展开/收起切换时调用）。 */
+VOID
+ArmdeckUiDropdownShow (OPTION_MENU_INFO *OptionMenuInfo,
+                       CONST ARMDECK_UI_DROPDOWN *Cfg);
+
+/** 同窗口内换高亮：只重画选择框当前值和旧/新高亮行 + 滚动条。 */
+VOID
+ArmdeckUiDropdownHighlight (UINT32 OldSel, UINT32 NewSel,
+                            CONST CHAR8 *SelectedText);
+
+/** 可见窗口滚动（Top 变化）：只重画列表区域、滚动条和选择框当前值。 */
+VOID
+ArmdeckUiDropdownRedrawList (CONST ARMDECK_UI_DROPDOWN *Cfg);
 
 /* 消息页（警告页/单行提示）：header 标题 + 一张全宽大卡 + 页脚提示。
  * TitleArgb 非 0 时在大卡顶部再画一遍标题（用状态色）。 */

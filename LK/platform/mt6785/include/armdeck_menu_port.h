@@ -72,6 +72,19 @@ void bm_menu_gui_pick2(const char *title, const char *subtitle,
                        const char *const *labels, const char *const *bodies,
                        int count, int sel);
 
+/* Picker / Recovery 风格的整页下拉选择页（只做 UI，不执行选择动作）。 */
+void bm_menu_gui_dropdown(const char *title, const char *subtitle,
+                          const char *status, const char *footer,
+                          const char *selector_label, const char *selected,
+                          const char *desc, const char *const *labels,
+                          int count, int sel, int expanded);
+void bm_menu_gui_dropdown_invalidate(void);
+
+/* 主菜单行内下拉浮层（启动选项 UI 预览）。 */
+void bm_menu_gui_inline_popup(const char *const *labels, int count, int sel,
+                              int redraw_all);
+void bm_menu_gui_inline_popup_invalidate(void);
+
 /* 居中提示卡（fastboot / USB 传输），不清屏。 */
 void bm_menu_gui_overlay(const char *title, const char *body);
 

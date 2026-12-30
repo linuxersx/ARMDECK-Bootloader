@@ -352,6 +352,13 @@ static void bm_info_build(void)
  * Drawing only. The table above, key handling and every action stay here;
  * armdeck_gui.c paints these labels through the shared menu core.
  */
+static const char *bm_boot_preview_label;
+
+const char *bm_boot_preview_label_get(void)
+{
+	return bm_boot_preview_label ? bm_boot_preview_label : bm_sd_selected_label();
+}
+
 static void bm_menu_draw(int sel)
 {
 	const char *labels[BM_MENU_SLOTS];
@@ -370,11 +377,12 @@ static void bm_menu_draw(int sel)
 	}
 
 	{
+		extern const char *bm_boot_preview_label_get(void);
 		const char *values[BM_MENU_SLOTS] = { 0 };
 
-		/* 主菜单右侧值：自动启动 + 启动选项上次选择 */
+		/* 主菜单右侧值：自动启动 + 启动选项当前选择（UI 预览值优先） */
 		values[2] = bm_auto_names[bm_cfg.auto_boot];
-		values[3] = bm_sd_selected_label();
+		values[3] = bm_boot_preview_label_get();
 
 		bm_menu_gui_draw("ARMDECK引导菜单(LK)",
 				 "作者: QQ: 大古队员   AKA: linuxersx   AKA: B站丿书香丿",
@@ -1191,6 +1199,11 @@ void boot_mode_menu_select()
 
 		bm_is_konkr = is_konkr;
 
+		int inline_open = 0;
+		int inline_count = 0;
+		int inline_sel = 0;
+		const char *inline_labels[20];
+
 		ulong scroll_t = get_timer(0);
 		int ui_overlay = 0;
 		unsigned int usb_seen = 0;
@@ -1234,6 +1247,58 @@ void boot_mode_menu_select()
 					bm_menu_draw(select);
 				}
 			}
+			if (inline_open) {
+				int ik = bm_scan_key();
+				int iup = bm_up_pressed() ||
+					  (!is_konkr && ik == BM_KEY_VOLUP_IDX);
+				int idown = bm_down_pressed() ||
+					    (!is_konkr && ik == BM_KEY_VOLDOWN_IDX);
+
+				if (bm_confirm_pressed(confirm_pin)) {
+					while (bm_confirm_pressed(confirm_pin))
+						mdelay(20);
+					if (inline_sel == inline_count - 1) {
+						/* 返回主菜单：只关浮层 */
+					} else {
+						bm_boot_preview_label =
+							inline_labels[inline_sel];
+					}
+					inline_open = 0;
+					bm_menu_gui_invalidate();
+					bm_menu_draw(select);
+					continue;
+				}
+				if (bm_gpio_pressed(back_pin)) {
+					while (bm_gpio_pressed(back_pin))
+						mdelay(20);
+					inline_open = 0;
+					bm_menu_gui_invalidate();
+					bm_menu_draw(select);
+					continue;
+				}
+				if (iup && !idown) {
+					inline_sel = (inline_sel + inline_count - 1) %
+						     inline_count;
+					bm_menu_gui_inline_popup(inline_labels,
+								 inline_count,
+								 inline_sel, 0);
+					while (bm_scan_key() >= 0 || bm_up_pressed())
+						mdelay(20);
+				} else if (idown && !iup) {
+					inline_sel = (inline_sel + 1) % inline_count;
+					bm_menu_gui_inline_popup(inline_labels,
+								 inline_count,
+								 inline_sel, 0);
+					while (bm_scan_key() >= 0 || bm_down_pressed())
+						mdelay(20);
+				} else if (ik >= 0) {
+					while (bm_scan_key() >= 0)
+						mdelay(20);
+				}
+				mdelay(20);
+				continue;
+			}
+
 			int up;
 			int down;
 
@@ -1261,16 +1326,26 @@ void boot_mode_menu_select()
 					continue;
 				}
 				if (select == 3) {
-					/* 启动选项 (TF 卡)：跑完回菜单；Android 项则转为正常启动 */
-					extern int bm_sd_loader(void);
+					/* 启动选项：先弹“扫描中…”浮层，再扫描条目（UI 预览，不接启动流程） */
+					extern int bm_sd_inline_labels(const char **labels,
+								       int max);
+					static const char *scan_label[1] = {
+						"扫描中..."
+					};
 
-					if (bm_sd_loader()) {
-						select = 0;	/* 正常启动 */
-						break;
+					bm_menu_gui_inline_popup(scan_label, 1, 0, 1);
+					inline_count = bm_sd_inline_labels(inline_labels,
+									   20);
+					if (inline_count > 0) {
+						inline_sel = 0;
+						inline_open = 1;
+						bm_menu_gui_inline_popup(
+							inline_labels, inline_count,
+							inline_sel, 1);
+					} else {
+						bm_menu_gui_invalidate();
+						bm_menu_draw(select);
 					}
-					bm_info_build();
-					bm_menu_gui_invalidate();
-					bm_menu_draw(select);
 					continue;
 				}
 				if (select == 5) {

@@ -24,24 +24,30 @@
 
 #include "ui_types.h"
 
-/* ---- 调色板（GBA 靛蓝）------------------------------------------------- */
+/* ---- 调色板（Picker / Recovery 深色设计语言）-------------------------- */
 
-#define UI_BG        0xFF171532u /* 页面底色 */
-#define UI_PANEL     0xFF231F47u /* 卡片 / 列表填充 */
-#define UI_EDGE      0xFF443C88u /* 边框 / 分隔线 */
-#define UI_HDR_TOP   0xFF5B4CC6u /* 头栏渐变上端 */
-#define UI_HDR_BOT   0xFF272152u /* 头栏渐变下端 */
-#define UI_FTR       0xFF1D1939u /* 底部操作条 */
-#define UI_SEL_TOP   0xFF9486FFu /* 选中条渐变上端 */
-#define UI_SEL_BOT   0xFF5B4BD8u /* 选中条渐变下端 */
-#define UI_TEXT      0xFFEFEDFFu /* 正文 / 未选中行文字 */
-#define UI_MUTED     0xFF9E98D4u /* 次要文字 */
-#define UI_CYAN      0xFF5FD3F3u /* GBA 青色强调 / 滚动条拇指 */
-#define UI_ON_SEL    0xFFFFFFFFu /* 选中条上的文字 */
+#define UI_BG        0xFF0E111Au /* 页面底色（Recovery 渐变下端） */
+#define UI_HDR_TOP   0xFF0A0C12u /* 头部渐变上端 */
+#define UI_HDR_BOT   0xFF0E111Au /* 头部渐变下端 */
+#define UI_PANEL     0xFF151925u /* 卡片 / 面板表面 */
+#define UI_CARD      0xFF202534u /* 行卡片 / 弹窗卡片填充 */
+#define UI_ELEV      0xFF2B3347u /* 抬升层 / 选中行填充 */
+#define UI_EDGE      0xFF3A4358u /* 1px 边框 / 分隔线 */
+#define UI_GLOW      0xFF17294Au /* 选中行外发光（保留色） */
+#define UI_FOCUS     0xFF6EA2FFu /* 选中框 / 焦点描边 */
+#define UI_ACCENT    0xFF4D8BFFu /* 主强调蓝（标题下划线 / 进度条） */
+#define UI_FTR       0xFF0E111Au /* 底部提示区（与背景融合） */
+#define UI_SEL_TOP   0xFF2B3347u /* 兼容旧渐变接口：选中条上端 */
+#define UI_SEL_BOT   0xFF2B3347u /* 兼容旧渐变接口：选中条下端 */
+#define UI_TEXT      0xFFF0F4FAu /* 正文 / 选中行文字 */
+#define UI_MUTED     0xFFC0CADBu /* 次要文字 / 未选中行文字 */
+#define UI_DIM       0xFF8795ABu /* 三级文字 / 说明标题 */
+#define UI_CYAN      0xFF00E5FFu /* 次级青色强调 / 状态徽标 */
+#define UI_ON_SEL    0xFFF0F4FAu /* 选中行上的文字 */
 #define UI_GREEN     0xFF4ADE80u /* 状态色：成功 */
 #define UI_RED       0xFFFF6B6Bu /* 状态色：错误 */
-#define UI_YELLOW    0xFFFFD166u /* 状态色：警告 */
-#define UI_ORANGE    0xFFFFA94Du /* 状态色：注意 */
+#define UI_YELLOW    0xFFFFB84Cu /* 状态色：警告 */
+#define UI_ORANGE    0xFFFFB84Cu /* 状态色：注意 */
 
 /* ---- 字号档位（像素字格高度，固定，不随分辨率缩放）-------------------- */
 
@@ -61,6 +67,7 @@
 #define UI_PCT_CARD_GAP_V   185  /* 卡片之间的上下间距 */
 #define UI_PCT_ROW_GAP      74   /* 列表行条之间的间隙（弹框用） */
 #define UI_PCT_ROW_PAD_V    65   /* 列表行上下内边距 */
+#define UI_PCT_ROW_H        1040 /* 行卡片高度：短边万分比（主菜单行高再提高一档） */
 #define UI_PCT_LIST_GAP     148  /* 列表行之间空隙（夹在 MIN/MAX 之间） */
 #define UI_PCT_TEXT_PAD     296  /* 卡片内文字缩进 */
 #define UI_PCT_LIST_PAD     111  /* 列表卡上下内留白 */
@@ -88,8 +95,8 @@
 #define UI_LIST_GAP_MIN   12
 #define UI_LIST_GAP_MAX   20
 
-/* 行距上限 = 3 个列表字高：大屏上不让菜单被拉成一条条"孤岛"。 */
-#define UI_ROW_PITCH_MAX  (3 * UI_PX_LIST)
+/* 行距上限 = 4 个标题字高：允许 16:10/高分屏下 Picker 风格的高行卡片。 */
+#define UI_ROW_PITCH_MAX  (4 * UI_PX_TITLE)
 
 /* ---- 数据容量 ----------------------------------------------------------- */
 

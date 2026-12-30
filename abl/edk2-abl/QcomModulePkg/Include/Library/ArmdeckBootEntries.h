@@ -44,6 +44,47 @@ ArmdeckBootOptionsBootNow (
   );
 
 /**
+  启动选项页（下拉 UI 预览）确认键：展开/收起或选中当前项，只更新 UI，
+  不触发实际启动流程。返回 TRUE 表示已处理；返回 FALSE 时调用方按原动作
+  处理（例如选中「返回主菜单」）。
+**/
+BOOLEAN
+ArmdeckBootOptionsUiConfirm (
+  IN OPTION_MENU_INFO  *OptionMenuInfo
+  );
+
+/** 预扫描启动选项条目（在主菜单绘制前调用，避免点击下拉时扫描导致界面黑屏）。 */
+VOID
+ArmdeckBootOptionsPrepare (VOID);
+
+/** 主菜单行内「启动选项」下拉控件（UI 预览，不接启动流程）。 */
+BOOLEAN
+ArmdeckBootOptionsInlineActive (VOID);
+
+VOID
+ArmdeckBootOptionsInlineOpen (
+  IN OPTION_MENU_INFO  *OptionMenuInfo
+  );
+
+VOID
+ArmdeckBootOptionsInlineScroll (
+  IN INTN  Delta
+  );
+
+BOOLEAN
+ArmdeckBootOptionsInlineConfirm (
+  IN OPTION_MENU_INFO  *OptionMenuInfo
+  );
+
+VOID
+ArmdeckBootOptionsInlineClose (
+  VOID
+  );
+
+CONST CHAR8 *
+ArmdeckBootOptionsInlineLabel (VOID);
+
+/**
   从「上次启动」记录启动。在 LinuxLoader 的应用上下文调用；成功时不会返回，
   失败时返回错误，由调用方提示并回菜单。
 **/

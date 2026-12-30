@@ -265,6 +265,9 @@ STATIC WARNING_MENU_MSG_INFO mMenuMsgInfo[] = {
 /* v328: 主菜单中英双份（布局完全一致，仅文本不同），按
  * ArmdeckMenuLangIsEnglish() 选一套。「从 USB 启动」在"浏览 ESP"之后。
  */
+/* 主菜单上次高亮项：切换开关/旋转/从子页返回时保持，不回第一项。 */
+UINT32 mArmdeckMainMenuSel;
+
 STATIC MENU_MSG_INFO mOptionMenuMsgInfoZh[] = {
     {{"ARMDECK引导菜单(ABL)"},
      BIG_FACTOR,
@@ -710,6 +713,7 @@ ArmdeckUiMainMenuShow (OPTION_MENU_INFO *OptionMenuInfo)
   CHAR8                  Sub1[192];
   CHAR8                  Sub2[192];
   CHAR8                  Part[256];
+  CHAR8                  FirstModel[64];
   CHAR8                  Soc[64]   = { 0 };
   CHAR8                  Model[64] = { 0 };
   CHAR8                  Ram[32]   = { 0 };
@@ -741,6 +745,13 @@ ArmdeckUiMainMenuShow (OPTION_MENU_INFO *OptionMenuInfo)
 
   /* 非选项 COMMON 行按顺序取三行：第 1 行=按键提示（页脚左），第 2 行=
    * 免责声明（页脚右，右对齐），第 3 行=作者（头栏副标题）。 */
+  FirstModel[0] = '\0';
+  ArmdeckModelGetSelected (FirstModel, sizeof (FirstModel));
+  if (FirstModel[0] == '\0') {
+    ArmdeckModelShowScreen (OptionMenuInfo);
+    return EFI_SUCCESS;
+  }
+
   Hint[0] = '\0';
   Sub1[0] = '\0';
   Sub2[0] = '\0';
@@ -768,10 +779,9 @@ ArmdeckUiMainMenuShow (OPTION_MENU_INFO *OptionMenuInfo)
                      : "音量键 选择    电源键 确认");
   }
 
+  /* OptionNum 在 ArmdeckUiMenuShow() 里才由行数组收集出来；这里不能拿
+   * 旧的/清零后的 OptionNum 夹取，否则每次刷新主菜单都会回第一项。 */
   Hi = Info->OptionIndex;
-  if (Hi >= Info->OptionNum) {
-    Hi = 0;
-  }
 
   Model[0] = '\0';
   ArmdeckModelGetSelected (Model, sizeof (Model));
@@ -836,6 +846,22 @@ ArmdeckUiMainMenuShow (OPTION_MENU_INFO *OptionMenuInfo)
   Cfg.InfoCount   = ARRAY_SIZE (Rows);
   Cfg.InfoHeading = En ? "Device Info" : "设备信息";
   Cfg.Selection   = Hi;
+  {
+    UINT32 DropOpt = 0;
+    UINT32 OptIdx  = 0;
+
+    for (I = 0; I < ARRAY_SIZE (mOptionMenuMsgInfoZh); I++) {
+      if (Msg[I].Attribute == OPTION_ITEM) {
+        if (Msg[I].Action == ARMDECK_BOOT_OPTIONS) {
+          DropOpt = OptIdx;
+        }
+        OptIdx++;
+      }
+    }
+    Cfg.InlineDropdown = TRUE;
+    Cfg.DropdownOption = DropOpt;
+    Cfg.DropdownValue  = ArmdeckBootOptionsInlineLabel ();
+  }
 
   (VOID)ArmdeckUiMenuShow (OptionMenuInfo, Msg,
                            ARRAY_SIZE (mOptionMenuMsgInfoZh), &Cfg);
@@ -865,7 +891,18 @@ VerifiedBootOptionMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
 
   /* b413: 不再单独 ClearScreen —— 下面的 ArmdeckUiMenuShow/UiPageBeginEx 会
    * 用页面底色填满整屏；这里再清一次只会让进主菜单时多闪一帧。 */
-  ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
+  /* 重画主菜单（切换自动启动/语言、旋转屏幕）时保留原高亮项；
+   * 从子页返回或首次进入时仍从第一项开始。 */
+  {
+    UINT32 KeepSel = mArmdeckMainMenuSel;
+
+    if (OptionMenuInfo->Info.MenuType == DISPLAY_MENU_MORE_OPTION) {
+      KeepSel = OptionMenuInfo->Info.OptionIndex;
+    }
+    mArmdeckMainMenuSel = KeepSel;
+    ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
+    OptionMenuInfo->Info.OptionIndex = KeepSel;
+  }
 
   /* v195: 立刻把 MenuType 设成主菜单。ZeroMem 会清成 0 == DISPLAY_MENU_YELLOW，
    * 而 YELLOW 的按键分派是 {NULL, NULL, PowerKeyFunc}（音量键无效、电源键打印
@@ -896,33 +933,17 @@ VerifiedBootOptionMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
     }
   }
 
-  /* 主菜单「启动选项」后面补上「上次启动」的条目名（如果有）。 */
+  /* 主菜单「启动选项」保持纯标签，当前值放到右侧行内下拉控件里显示。 */
   {
-    MENU_MSG_INFO  *BootOpt = OptionMenuInfo->Info.MsgInfo;
-    CHAR8           Last[128];
-    UINT32          k;
-    BOOLEAN         HasLast = ArmdeckBootEntriesLastName (Last, sizeof (Last));
+    MENU_MSG_INFO *BootOpt = OptionMenuInfo->Info.MsgInfo;
+    UINT32         k;
 
     for (k = 0; k < ARRAY_SIZE (mOptionMenuMsgInfoZh); k++) {
-      if (BootOpt[k].Action != ARMDECK_BOOT_OPTIONS) {
-        continue;
-      }
-      if (ArmdeckMenuLangIsEnglish ()) {
-        if (HasLast) {
-          AsciiSPrint (BootOpt[k].Msg, sizeof (BootOpt[k].Msg),
-                       "\xE2\x80\x8B" "> Boot options (%a)", Last);
-        } else {
-          AsciiSPrint (BootOpt[k].Msg, sizeof (BootOpt[k].Msg),
-                       "\xE2\x80\x8B" "> Boot options");
-        }
-      } else {
-        if (HasLast) {
-          AsciiSPrint (BootOpt[k].Msg, sizeof (BootOpt[k].Msg),
-                       "> 启动选项 (%a)", Last);
-        } else {
-          AsciiSPrint (BootOpt[k].Msg, sizeof (BootOpt[k].Msg),
-                       "> 启动选项");
-        }
+      if (BootOpt[k].Action == ARMDECK_BOOT_OPTIONS) {
+        AsciiStrCpyS (BootOpt[k].Msg, sizeof (BootOpt[k].Msg),
+                      ArmdeckMenuLangIsEnglish ()
+                          ? "\xE2\x80\x8B" "> Boot options"
+                          : "> 启动选项");
       }
     }
   }
@@ -974,8 +995,10 @@ VerifiedBootOptionMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
 
   OptionMenuInfo->Info.MenuType = DISPLAY_MENU_MORE_OPTION;
 
-  /* v303: 回到主菜单上次停留的项（第一次进入时是 0 —— 第一项）。 */
-  OptionMenuInfo->Info.OptionIndex = 0;
+  /* In-place redraw keeps the previous main-menu highlight (set above). */
+
+  /* 在主菜单绘制前枚举好卷，避免点击下拉时触发 ConnectController 清屏。 */
+  ArmdeckBootOptionsPrepare ();
 
   Status = ArmdeckUiMainMenuShow (OptionMenuInfo);
   if (EFI_ERROR (Status)) {
