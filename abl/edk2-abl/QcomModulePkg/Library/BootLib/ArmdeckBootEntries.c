@@ -99,6 +99,24 @@ typedef struct {
   CHAR8   Label[BE_LABEL_LEN];
 } BE_LAST_RECORD;
 
+#define BE_PICKED_MAGIC  0x50494342U /* 'BCIP' */
+#define BE_PICKED_BLOCK  3U
+typedef struct {
+  UINT32  Magic;
+  UINT32  Crc;
+  UINT32  VolKind;
+  UINT32  Part;
+  UINT32  Kind;
+  UINT64  VolBytes;
+  CHAR8   VolLabel[16];
+  CHAR8   Path[BE_PATH_LEN];
+  CHAR8   Dir[BE_PATH_LEN];
+  CHAR8   Kernel[BE_NAME_LEN];
+  CHAR8   Initrd[BE_NAME_LEN];
+  CHAR8   Dtb[BE_NAME_LEN];
+  CHAR8   Label[BE_LABEL_LEN];
+} BE_PICKED_FILE;
+
 STATIC BE_VOLUME        mBeVol[ARMDECK_FATFS_DRIVES];
 STATIC UINT32           mBeVolCount;
 
@@ -127,13 +145,19 @@ STATIC CHAR8            mBeInlinePreview[BE_LABEL_LEN];
 STATIC CHAR8            mBeInlineText[BE_MAX_ENTRIES][BE_LABEL_LEN];
 STATIC CONST CHAR8     *mBeInlinePtrs[BE_MAX_ENTRIES];
 STATIC CHAR8            mBeLastLabelBuf[128];
+STATIC UINT32           mBeSelectedKind;
+STATIC BOOLEAN          mBeSelectionLoaded;
 
 STATIC BE_LAST_RECORD   mLast;
 STATIC BOOLEAN          mLastLoaded;
+STATIC BE_PICKED_FILE   mPicked;
+STATIC BOOLEAN          mPickedLoaded;
 STATIC CHAR8            mLastError[96];
 
 /* 直启路径的“跳内核前交接”：只在实际调用 ArmdeckBootKernelBuffer 之前执行。 */
 STATIC VOID             (*mBePreJumpHook)(VOID);
+
+STATIC EFI_STATUS BeResolvePicked (OUT BE_ENTRY *Out);
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -616,6 +640,9 @@ BeEnsureVolumes (
 {
   if (mBeVolCount == 0) {
     if (IncludeSd) {
+      /* 主菜单首次绘制时 SD 可能还没就绪；早先的探测失败会缓存
+       * mSdProbeFailed，清掉后再给满 30 轮，避免启动选项只剩内置卷。 */
+      ArmdeckSdResetProbe ();
       mSdBringUpTries = 30;
       (VOID)ArmdeckSdBringUp ();
     }
@@ -977,6 +1004,93 @@ BeScanEntries (
           mLinuxCount, mEfiCount));
 }
 
+#define BE_SELECT_MAGIC  0x534C4241U /* 'ABLS' */
+
+STATIC VOID
+BeSaveSelection (
+  VOID
+  )
+{
+  UINT32 Val = BE_SELECT_MAGIC ^ mBeSelectedKind;
+
+  (VOID)gRT->SetVariable (L"ArmdeckBootSelect", &gQcomTokenSpaceGuid,
+                          EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                              EFI_VARIABLE_RUNTIME_ACCESS |
+                              EFI_VARIABLE_NON_VOLATILE,
+                          sizeof (Val), &Val);
+  mBeSelectionLoaded = TRUE;
+}
+
+STATIC VOID
+BeLoadSelection (
+  VOID
+  )
+{
+  UINTN  Size = sizeof (UINT32);
+  UINT32 Val  = 0;
+  CHAR8  Last[BE_LABEL_LEN];
+
+  if (mBeSelectionLoaded) {
+    return;
+  }
+  mBeSelectionLoaded = TRUE;
+  mBeSelectedKind = ARMDECK_BOOT_SELECTION_ANDROID;
+  if (!EFI_ERROR (gRT->GetVariable (L"ArmdeckBootSelect", &gQcomTokenSpaceGuid,
+                                   NULL, &Size, &Val)) &&
+      (Size == sizeof (Val)) && ((Val ^ BE_SELECT_MAGIC) < 3)) {
+    mBeSelectedKind = Val ^ BE_SELECT_MAGIC;
+    return;
+  }
+  /* 没有独立选择记录时沿用「上次启动」：主菜单右侧一直显示它，按启动
+   * 系统也应当直接启动它。 */
+  if (ArmdeckBootEntriesLastName (Last, sizeof (Last))) {
+    mBeSelectedKind = ARMDECK_BOOT_SELECTION_LAST;
+  }
+}
+
+STATIC UINT32
+BeSelectedItemIndex (
+  VOID
+  )
+{
+  CHAR8  Last[BE_LABEL_LEN];
+  UINT32 i;
+
+  BeLoadSelection ();
+  if (mItemCount == 0) {
+    return 0;
+  }
+  if (mBeSelectedKind == ARMDECK_BOOT_SELECTION_LAST) {
+    if (ArmdeckBootEntriesLastName (Last, sizeof (Last))) {
+      for (i = 0; i < mItemCount; i++) {
+        if (((mItems[i].Kind == BE_KIND_LINUX) ||
+             (mItems[i].Kind == BE_KIND_BOOTIMG) ||
+             (mItems[i].Kind == BE_KIND_EFI)) &&
+            (AsciiStrCmp (mItems[i].Label, Last) == 0)) {
+          return i;
+        }
+      }
+    }
+  }
+  for (i = 0; i < mItemCount; i++) {
+    if (mItems[i].Kind == BE_KIND_ANDROID) {
+      return i;
+    }
+  }
+  return 0;
+}
+
+STATIC VOID
+BeUpdatePreview (
+  VOID
+  )
+{
+  if ((mItemCount != 0) && (mBePick < mItemCount)) {
+    ArmdeckUiTextClean (mItems[mBePick].Label, mBeInlinePreview, BE_LABEL_LEN,
+                        TRUE, FALSE);
+  }
+}
+
 STATIC VOID
 BeBuildItems (
   VOID
@@ -988,8 +1102,18 @@ BeBuildItems (
 
   ZeroMem (&mItems[mItemCount], sizeof (mItems[mItemCount]));
   mItems[mItemCount].Kind = BE_KIND_ANDROID;
-  AsciiStrCpyS (mItems[mItemCount].Label, BE_LABEL_LEN, "Android（正常启动）");
+  AsciiStrCpyS (mItems[mItemCount].Label, BE_LABEL_LEN, "Android");
   mItemCount++;
+
+  {
+    BE_ENTRY Picked;
+
+    if (!EFI_ERROR (BeResolvePicked (&Picked)) &&
+        (mItemCount < BE_MAX_ENTRIES)) {
+      mItems[mItemCount] = Picked;
+      mItemCount++;
+    }
+  }
 
   for (i = 0; (i < mLinuxCount) && (mItemCount < BE_MAX_ENTRIES); i++) {
     mItems[mItemCount] = mLinux[i];
@@ -1101,6 +1225,233 @@ BeLoadLast (
   if (mLast.Magic != BE_LAST_MAGIC) {
     AsciiStrCpyS (mLastError, sizeof (mLastError), "没有上次启动记录");
   }
+}
+
+STATIC VOID
+BeLoadPicked (
+  VOID
+  )
+{
+  UINTN          Size;
+  EFI_STATUS     Status;
+  BE_PICKED_FILE Rec;
+
+  if (mPickedLoaded) {
+    return;
+  }
+  mPickedLoaded = TRUE;
+  ZeroMem (&mPicked, sizeof (mPicked));
+
+  Size = sizeof (mPicked);
+  Status = gRT->GetVariable (L"ArmdeckPickedFile", &gQcomTokenSpaceGuid, NULL,
+                             &Size, &mPicked);
+  if ((Status == EFI_SUCCESS) && (Size == sizeof (mPicked)) &&
+      (mPicked.Magic == BE_PICKED_MAGIC) &&
+      (mPicked.Crc == BeCrc ((CONST UINT8 *)&mPicked.VolKind,
+                             sizeof (mPicked) - OFFSET_OF (BE_PICKED_FILE, VolKind)))) {
+    return;
+  }
+  ZeroMem (&Rec, sizeof (Rec));
+  Size = sizeof (Rec);
+  if (ArmdeckSettingsMiscBlockIo (FALSE, BE_PICKED_BLOCK, &Rec, Size) &&
+      (Rec.Magic == BE_PICKED_MAGIC) &&
+      (Rec.Crc == BeCrc ((CONST UINT8 *)&Rec.VolKind,
+                         sizeof (Rec) - OFFSET_OF (BE_PICKED_FILE, VolKind)))) {
+    CopyMem (&mPicked, &Rec, sizeof (mPicked));
+  } else {
+    ZeroMem (&mPicked, sizeof (mPicked));
+  }
+}
+
+STATIC VOID
+BeSavePicked (
+  IN CONST BE_PICKED_FILE  *Rec
+  )
+{
+  BE_PICKED_FILE Copy;
+
+  CopyMem (&Copy, Rec, sizeof (Copy));
+  Copy.Magic = BE_PICKED_MAGIC;
+  Copy.Crc = BeCrc ((CONST UINT8 *)&Copy.VolKind,
+                    sizeof (Copy) - OFFSET_OF (BE_PICKED_FILE, VolKind));
+  CopyMem (&mPicked, &Copy, sizeof (mPicked));
+  mPickedLoaded = TRUE;
+
+  (VOID)gRT->SetVariable (L"ArmdeckPickedFile", &gQcomTokenSpaceGuid,
+                          EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                              EFI_VARIABLE_RUNTIME_ACCESS |
+                              EFI_VARIABLE_NON_VOLATILE,
+                          sizeof (Copy), &Copy);
+  (VOID)ArmdeckSettingsMiscBlockIo (TRUE, BE_PICKED_BLOCK, &Copy,
+                                    sizeof (Copy));
+
+  /* 下次打开启动选项时重新生成条目，让新的「已选文件」项出现。 */
+  mBeScanned = FALSE;
+  mItemCount = 0;
+}
+
+STATIC VOID
+BeClearPicked (
+  VOID
+  )
+{
+  UINT8 Zero[16];
+
+  ZeroMem (&mPicked, sizeof (mPicked));
+  mPickedLoaded = TRUE;
+  ZeroMem (Zero, sizeof (Zero));
+  (VOID)ArmdeckSettingsMiscBlockIo (TRUE, BE_PICKED_BLOCK, Zero,
+                                    sizeof (Zero));
+  (VOID)gRT->SetVariable (L"ArmdeckPickedFile", &gQcomTokenSpaceGuid, 0, 0,
+                          NULL);
+  mBeScanned = FALSE;
+  mItemCount = 0;
+}
+
+STATIC VOID
+BeFindLinuxAux (
+  IN  UINT8       Drive,
+  IN  CONST CHAR8 *Dir,
+  OUT CHAR8       *Initrd,
+  IN  UINTN       InitrdSize,
+  OUT CHAR8       *Dtb,
+  IN  UINTN       DtbSize
+  )
+{
+  DIR      D;
+  FILINFO  Fi;
+  CHAR8    Full[BE_PATH_LEN + 8];
+
+  if (Initrd != NULL && InitrdSize > 0) Initrd[0] = '\0';
+  if (Dtb != NULL && DtbSize > 0) Dtb[0] = '\0';
+  AsciiSPrint (Full, sizeof (Full), "%u:%a", (UINT32)Drive, Dir);
+  if (f_opendir (&D, Full) != FR_OK) {
+    return;
+  }
+  while (TRUE) {
+    ZeroMem (&Fi, sizeof (Fi));
+    if ((f_readdir (&D, &Fi) != FR_OK) || (Fi.fname[0] == '\0')) {
+      break;
+    }
+    if ((Fi.fattrib & AM_DIR) != 0) {
+      continue;
+    }
+    if ((Initrd != NULL) && (InitrdSize > 1) && BeNameIsInitrd (Fi.fname)) {
+      if ((Initrd[0] == '\0') || BeAsciiEqual (Fi.fname, "initramfs.gz")) {
+        AsciiStrnCpyS (Initrd, InitrdSize, Fi.fname, InitrdSize - 1);
+      }
+    }
+    if ((Dtb != NULL) && (DtbSize > 1) &&
+        (BeAsciiEqual (Fi.fname, "dtbs.img") ||
+         BeAsciiEqual (Fi.fname, "board.dtb"))) {
+      if ((Dtb[0] == '\0') || BeAsciiEqual (Fi.fname, "dtbs.img")) {
+        AsciiStrnCpyS (Dtb, DtbSize, Fi.fname, DtbSize - 1);
+      }
+    }
+  }
+  f_closedir (&D);
+}
+
+STATIC EFI_STATUS
+BeResolvePicked (
+  OUT BE_ENTRY  *Out
+  )
+{
+  BE_VOLUME  *Vol = NULL;
+  UINT32      i;
+  CHAR8       Full[BE_PATH_LEN + 8];
+
+  if (Out == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  BeLoadPicked ();
+  if ((mPicked.Magic != BE_PICKED_MAGIC) ||
+      ((mPicked.Kind != BE_KIND_EFI) &&
+       (mPicked.Kind != BE_KIND_LINUX) &&
+       (mPicked.Kind != BE_KIND_BOOTIMG))) {
+    return EFI_NOT_FOUND;
+  }
+  BeEnsureVolumes (mPicked.VolKind == ARMDECK_BLK_SD);
+  for (i = 0; i < mBeVolCount; i++) {
+    if (!mBeVol[i].Mounted) {
+      continue;
+    }
+    if (((mBeVol[i].Kind == mPicked.VolKind) &&
+         (mBeVol[i].Part == mPicked.Part)) ||
+        ((mBeVol[i].Bytes == mPicked.VolBytes) &&
+         (AsciiStrCmp (mBeVol[i].Label, mPicked.VolLabel) == 0))) {
+      Vol = &mBeVol[i];
+      break;
+    }
+  }
+  if (Vol == NULL) {
+    return EFI_NOT_FOUND;
+  }
+
+  ZeroMem (Out, sizeof (*Out));
+  Out->Kind  = mPicked.Kind;
+  Out->Vol   = (UINT32)(Vol - mBeVol);
+  Out->Drive = Vol->Drive;
+  AsciiStrnCpyS (Out->Dir, sizeof (Out->Dir), mPicked.Dir,
+                 sizeof (Out->Dir) - 1);
+  AsciiStrnCpyS (Out->Kernel, sizeof (Out->Kernel), mPicked.Kernel,
+                 sizeof (Out->Kernel) - 1);
+  AsciiStrnCpyS (Out->Initrd, sizeof (Out->Initrd), mPicked.Initrd,
+                 sizeof (Out->Initrd) - 1);
+  AsciiStrnCpyS (Out->Dtb, sizeof (Out->Dtb), mPicked.Dtb,
+                 sizeof (Out->Dtb) - 1);
+  AsciiStrnCpyS (Out->Path, sizeof (Out->Path), mPicked.Path,
+                 sizeof (Out->Path) - 1);
+  AsciiStrnCpyS (Out->Label, sizeof (Out->Label), mPicked.Label,
+                 sizeof (Out->Label) - 1);
+
+  if (Out->Kind == BE_KIND_EFI) {
+    if (Out->Path[0] == '\0') {
+      return EFI_NOT_FOUND;
+    }
+    {
+      FILINFO Fi;
+      AsciiSPrint (Full, sizeof (Full), "%u:%a", (UINT32)Out->Drive,
+                   Out->Path);
+      if ((f_stat (Full, &Fi) != FR_OK) || ((Fi.fattrib & AM_DIR) != 0)) {
+        return EFI_NOT_FOUND;
+      }
+    }
+  } else {
+    if (Out->Kernel[0] == '\0') {
+      return EFI_NOT_FOUND;
+    }
+    {
+      FILINFO Fi;
+      AsciiSPrint (Full, sizeof (Full), "%u:%a\\%a", (UINT32)Out->Drive,
+                   Out->Dir, Out->Kernel);
+      if ((f_stat (Full, &Fi) != FR_OK) || ((Fi.fattrib & AM_DIR) != 0)) {
+        return EFI_NOT_FOUND;
+      }
+    }
+    if (Out->Kind == BE_KIND_LINUX) {
+      if ((Out->Initrd[0] == '\0') || (Out->Dtb[0] == '\0')) {
+        CHAR8 Initrd[BE_NAME_LEN] = { 0 };
+        CHAR8 Dtb[BE_NAME_LEN] = { 0 };
+        BeFindLinuxAux (Out->Drive, Out->Dir, Initrd, sizeof (Initrd),
+                        Dtb, sizeof (Dtb));
+        if (Out->Initrd[0] == '\0') {
+          AsciiStrnCpyS (Out->Initrd, sizeof (Out->Initrd), Initrd,
+                         sizeof (Out->Initrd) - 1);
+        }
+        if (Out->Dtb[0] == '\0') {
+          AsciiStrnCpyS (Out->Dtb, sizeof (Out->Dtb), Dtb,
+                         sizeof (Out->Dtb) - 1);
+        }
+      }
+    } else if (Out->Dtb[0] == '\0') {
+      CHAR8 Dtb[BE_NAME_LEN] = { 0 };
+      BeFindLinuxAux (Out->Drive, Out->Dir, NULL, 0, Dtb, sizeof (Dtb));
+      AsciiStrnCpyS (Out->Dtb, sizeof (Out->Dtb), Dtb,
+                     sizeof (Out->Dtb) - 1);
+    }
+  }
+  return EFI_SUCCESS;
 }
 
 STATIC BE_VOLUME *
@@ -1334,6 +1685,18 @@ BeBootLinux (
     Status = EFI_NOT_FOUND;
     if (mBeVol[Entry->Vol].Handle != NULL) {
       Status = ArmdeckInstallMatchingFdt (mBeVol[Entry->Vol].Handle);
+    }
+    if (EFI_ERROR (Status) && (Entry->Dtb[0] != '\0')) {
+      VOID  *DtbBuf = NULL;
+      UINTN  DtbBufSize = 0;
+      AsciiSPrint (Path, sizeof (Path), "%a\\%a", Entry->Dir, Entry->Dtb);
+      if (!EFI_ERROR (BeReadFile (Entry, Path, &DtbBuf, &DtbBufSize)) &&
+          (DtbBuf != NULL) && (DtbBufSize >= 0x28)) {
+        Status = ArmdeckInstallMatchingFdtFromBuffer (DtbBuf, DtbBufSize);
+      }
+      if (DtbBuf != NULL) {
+        FreePool (DtbBuf);
+      }
     }
     if (EFI_ERROR (Status)) {
       AsciiSPrint (mLastError, sizeof (mLastError),
@@ -1932,7 +2295,8 @@ ArmdeckBootOptionsShow (
   BeBuildItems ();
   mBeExpanded = TRUE;
   mBeTop      = 0;
-  mBePick     = 0;
+  mBePick     = BeSelectedItemIndex ();
+  BeUpdatePreview ();
   BePaint (OptionMenuInfo);
   return EFI_SUCCESS;
 }
@@ -2029,7 +2393,14 @@ ArmdeckBootOptionsUiConfirm (
   if (mItems[mBePick].Kind == BE_KIND_BACK) {
     return FALSE; /* 沿用原有「返回主菜单」动作 */
   }
-  /* UI 预览：选中当前条目只收起下拉，不保存 last boot、不启动内核。 */
+  if (mItems[mBePick].Kind == BE_KIND_BROWSE) {
+    mBeExpanded = FALSE;
+    ArmdeckMenuShowEspFileScreen (OptionMenuInfo);
+    return TRUE;
+  }
+  /* 选中提交为启动选项（不直接启动）。 */
+  BeUpdatePreview ();
+  ArmdeckBootOptionsCommitSelection ();
   mBeExpanded = FALSE;
   BePaint (OptionMenuInfo);
   return TRUE;
@@ -2090,6 +2461,17 @@ ArmdeckBootOptionsInlineOpen (
     mBeInlineActive = TRUE;
     ArmdeckUiMenuInlinePopupShow (ScanLabels, 1, 0, TRUE);
 
+    /*
+     * 主菜单首次绘制的预枚举可能早于 SD 卡就绪，导致只缓存到内置 FAT 卷、
+     * 看不到 SD 上的 \ARMDECK。打开启动选项时重新探测 SD 并重扫卷。
+     * The early pre-scan from the first main-menu draw can run before the SD
+     * card is ready, caching only internal FAT volumes and hiding \ARMDECK.
+     * Re-probe the SD and rescan volumes when the list is actually opened.
+     */
+    BeResetVolumes ();
+    ArmdeckSdResetProbe ();
+    mSdBringUpTries = 30;
+    BeEnsureVolumes (TRUE);
     BeScanEntries ();
     BeBuildItems ();
     if (mItemCount == 0) {
@@ -2097,8 +2479,11 @@ ArmdeckBootOptionsInlineOpen (
       mBeInlineActive = FALSE;
       return;
     }
+    /* Rescan may ConnectController and clear the framebuffer; restore menu. */
+    VerifiedBootMenuRedrawMenu (OptionMenuInfo);
   }
   BeBuildInlineLabels ();
+  mBePick = BeSelectedItemIndex ();
   if (mBePick >= mItemCount) {
     mBePick = 0;
   }
@@ -2137,16 +2522,24 @@ ArmdeckBootOptionsInlineConfirm (
   }
   mBeInlineActive = FALSE;
   if ((mBeInlineSel < mItemCount) &&
+      (mItems[mBeInlineSel].Kind == BE_KIND_BROWSE)) {
+    /* 「浏览分区文件」直接打开原来的分区浏览页，不改启动选项、不做别的操作。 */
+    ArmdeckUiMenuInlinePopupClose (NULL);
+    if (OptionMenuInfo != NULL) {
+      ArmdeckMenuShowEspFileScreen (OptionMenuInfo);
+    }
+    return TRUE;
+  }
+  if ((mBeInlineSel < mItemCount) &&
       (mItems[mBeInlineSel].Kind != BE_KIND_BACK)) {
     mBePick = mBeInlineSel;
-    ArmdeckUiTextClean (mItems[mBePick].Label, mBeInlinePreview, BE_LABEL_LEN,
-                        TRUE, FALSE);
+    BeUpdatePreview ();
+    ArmdeckBootOptionsCommitSelection ();
     ArmdeckUiMenuInlinePopupClose (mBeInlinePreview);
   } else {
     /* 「关闭」只收起下拉浮层，不改变当前选中的启动项。 */
     ArmdeckUiMenuInlinePopupClose (NULL);
   }
-  (VOID)OptionMenuInfo;
   return TRUE;
 }
 
@@ -2162,11 +2555,24 @@ ArmdeckBootOptionsInlineClose (
   ArmdeckUiMenuInlinePopupClose (NULL);
 }
 
+ARMDECK_BOOT_SELECTION
+ArmdeckBootOptionsSelection (
+  VOID
+  )
+{
+  BeLoadSelection ();
+  return (ARMDECK_BOOT_SELECTION)mBeSelectedKind;
+}
+
 CONST CHAR8 *
 ArmdeckBootOptionsInlineLabel (
   VOID
   )
 {
+  BeLoadSelection ();
+  if (mBeSelectedKind == ARMDECK_BOOT_SELECTION_ANDROID) {
+    return "Android";
+  }
   if (mBeInlinePreview[0] != '\0') {
     return mBeInlinePreview;
   }
@@ -2174,7 +2580,7 @@ ArmdeckBootOptionsInlineLabel (
                                   sizeof (mBeLastLabelBuf))) {
     return mBeLastLabelBuf;
   }
-  return ArmdeckMenuLangIsEnglish () ? "Not configured" : "未配置";
+  return "Android";
 }
 
 VOID
@@ -2182,14 +2588,21 @@ ArmdeckBootOptionsCommitSelection (
   VOID
   )
 {
+  UINT32 Kind;
+
   if ((mItemCount == 0) || (mBePick >= mItemCount)) {
     return;
   }
 
-  if ((mItems[mBePick].Kind == BE_KIND_LINUX) ||
-      (mItems[mBePick].Kind == BE_KIND_BOOTIMG) ||
-      (mItems[mBePick].Kind == BE_KIND_EFI)) {
+  Kind = mItems[mBePick].Kind;
+  if (Kind == BE_KIND_ANDROID) {
+    mBeSelectedKind = ARMDECK_BOOT_SELECTION_ANDROID;
+    BeSaveSelection ();
+  } else if ((Kind == BE_KIND_LINUX) || (Kind == BE_KIND_BOOTIMG) ||
+             (Kind == BE_KIND_EFI)) {
     BeSaveLast (&mItems[mBePick]);
+    mBeSelectedKind = ARMDECK_BOOT_SELECTION_LAST;
+    BeSaveSelection ();
   }
 }
 
@@ -2338,6 +2751,63 @@ ArmdeckBootEntriesLastError (
   return (mLastError[0] != '\0') ? mLastError : NULL;
 }
 
+BOOLEAN
+ArmdeckBootOptionsPickFile (
+  IN UINT32                 VolKind,
+  IN UINT32                 Part,
+  IN UINT64                 VolBytes,
+  IN CONST CHAR8           *VolLabel,
+  IN ARMDECK_PICK_FILE_KIND Kind,
+  IN CONST CHAR8           *Dir,
+  IN CONST CHAR8           *FileName,
+  IN CONST CHAR8           *DisplayName
+  )
+{
+  BE_PICKED_FILE Rec;
+  UINT32         K = BE_KIND_EFI;
+  CHAR8          Full[BE_PATH_LEN];
+
+  if ((FileName == NULL) || (FileName[0] == '\0')) {
+    return FALSE;
+  }
+  if (Kind == ARMDECK_PICK_FILE_LINUX) {
+    K = BE_KIND_LINUX;
+  } else if (Kind == ARMDECK_PICK_FILE_BOOTIMG) {
+    K = BE_KIND_BOOTIMG;
+  }
+
+  ZeroMem (&Rec, sizeof (Rec));
+  Rec.VolKind = VolKind;
+  Rec.Part    = Part;
+  Rec.Kind    = K;
+  Rec.VolBytes = VolBytes;
+  if (VolLabel != NULL) {
+    AsciiStrnCpyS (Rec.VolLabel, sizeof (Rec.VolLabel), VolLabel,
+                   sizeof (Rec.VolLabel) - 1);
+  }
+  AsciiStrCpyS (Rec.Dir, sizeof (Rec.Dir),
+                (Dir != NULL && Dir[0] != '\0') ? Dir : "\\");
+  AsciiStrnCpyS (Rec.Kernel, sizeof (Rec.Kernel), FileName,
+                 sizeof (Rec.Kernel) - 1);
+  if (K == BE_KIND_EFI) {
+    if ((Rec.Dir[0] == '\\') && (Rec.Dir[1] == '\0')) {
+      AsciiSPrint (Full, sizeof (Full), "\\%a", FileName);
+    } else if (Rec.Dir[AsciiStrLen (Rec.Dir) - 1] == '\\') {
+      AsciiSPrint (Full, sizeof (Full), "%a%a", Rec.Dir, FileName);
+    } else {
+      AsciiSPrint (Full, sizeof (Full), "%a\\%a", Rec.Dir, FileName);
+    }
+    AsciiStrnCpyS (Rec.Path, sizeof (Rec.Path), Full, sizeof (Rec.Path) - 1);
+  }
+  AsciiSPrint (Rec.Label, sizeof (Rec.Label), "已选文件: %a",
+               (DisplayName != NULL && DisplayName[0] != '\0')
+                   ? DisplayName : FileName);
+  Rec.Label[sizeof (Rec.Label) - 1] = '\0';
+
+  BeSavePicked (&Rec);
+  return TRUE;
+}
+
 VOID
 ArmdeckBootEntriesClearLast (
   VOID
@@ -2346,6 +2816,58 @@ ArmdeckBootEntriesClearLast (
   ZeroMem (&mLast, sizeof (mLast));
   mLastLoaded = TRUE;
   mLastError[0] = '\0';
+  mBeSelectedKind = ARMDECK_BOOT_SELECTION_ANDROID;
+  mBeSelectionLoaded = TRUE;
+  mBeInlinePreview[0] = '\0';
   (VOID)gRT->SetVariable (L"ArmdeckLastBoot", &gQcomTokenSpaceGuid, 0, 0,
                           NULL);
+  (VOID)gRT->SetVariable (L"ArmdeckBootSelect", &gQcomTokenSpaceGuid, 0, 0,
+                          NULL);
+  BeClearPicked ();
+}
+
+UINTN
+ArmdeckBootOptionsDebugDump (
+  OUT CHAR8  *Out,
+  IN  UINTN   Size
+  )
+{
+  UINTN  Used = 0;
+  UINT32 i;
+  CHAR8  Line[256];
+
+  if ((Out == NULL) || (Size == 0)) {
+    return 0;
+  }
+  Out[0] = '\0';
+
+  ArmdeckBootOptionsPrepare ();
+  BeScanEntries ();
+  BeBuildItems ();
+
+  AsciiSPrint (Line, sizeof (Line), "vols=%u linux=%u efi=%u items=%u",
+               mBeVolCount, mLinuxCount, mEfiCount, mItemCount);
+  AsciiStrnCatS (Out, Size, Line, AsciiStrLen (Line));
+  AsciiStrnCatS (Out, Size, "\n", 2);
+
+  for (i = 0; i < mBeVolCount; i++) {
+    AsciiSPrint (Line, sizeof (Line),
+                 "vol%u %a drive=%u part=%u bytes=%lu label=%a handle=%u",
+                 i, mBeVol[i].Tag, (UINT32)mBeVol[i].Drive,
+                 mBeVol[i].Part, mBeVol[i].Bytes, mBeVol[i].Label,
+                 (mBeVol[i].Handle != NULL) ? 1U : 0U);
+    AsciiStrnCatS (Out, Size, Line, AsciiStrLen (Line));
+    AsciiStrnCatS (Out, Size, "\n", 2);
+  }
+  for (i = 0; i < mItemCount; i++) {
+    AsciiSPrint (Line, sizeof (Line),
+                 "item%u kind=%u label=%a dir=%a kernel=%a initrd=%a dtb=%a",
+                 i, (UINT32)mItems[i].Kind, mItems[i].Label,
+                 mItems[i].Dir, mItems[i].Kernel, mItems[i].Initrd,
+                 mItems[i].Dtb);
+    AsciiStrnCatS (Out, Size, Line, AsciiStrLen (Line));
+    AsciiStrnCatS (Out, Size, "\n", 2);
+  }
+  Used = AsciiStrLen (Out);
+  return Used;
 }

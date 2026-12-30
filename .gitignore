@@ -7,5 +7,6 @@ __pycache__/
 !/README.md
 !/README-en.md
 !/TODO.md
+!/TROUBLESHOOTING.md
 **/docs/
 /out/

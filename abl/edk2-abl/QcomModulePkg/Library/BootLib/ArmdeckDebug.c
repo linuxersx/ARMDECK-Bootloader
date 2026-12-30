@@ -28,6 +28,7 @@
 #include <Library/ArmdeckDebug.h>
 #include <Library/ArmdeckDebugRing.h>
 #include <Library/ArmdeckGamepad.h>
+#include <Library/ArmdeckBootEntries.h>
 #include <Library/ArmdeckInfo.h>
 #include <Library/ArmdeckModel.h>
 #include <Library/ArmdeckPcie.h>
@@ -1724,6 +1725,33 @@ DbgCmdGpWatch (
   return TRUE;
 }
 
+
+STATIC BOOLEAN
+DbgCmdBootOpt (
+  IN OUT CONST CHAR8  **Cursor,
+  IN ARMDECK_DEBUG_OUT  Out
+  )
+{
+  CHAR8 Buf[8192];
+  CHAR8 *P;
+  CHAR8 *E;
+
+  (VOID)Cursor;
+  ArmdeckBootOptionsDebugDump (Buf, sizeof (Buf));
+  P = Buf;
+  while ((P != NULL) && (*P != '\0')) {
+    CHAR8 *Next;
+
+    E = P;
+    while ((*E != '\0') && (*E != '\n')) E++;
+    Next = (*E == '\n') ? (E + 1) : E;
+    *E = '\0';
+    DbgOut (Out, "%a", P);
+    P = Next;
+  }
+  return TRUE;
+}
+
 STATIC CONST DBG_CMD mDebugCmds[] = {
   { "help",   "help [cmd]", DbgCmdHelp },
   { "info",   "system / board / boot info", DbgCmdInfo },
@@ -1746,6 +1774,7 @@ STATIC CONST DBG_CMD mDebugCmds[] = {
   { "model",  "model [get|clear|ensure]", DbgCmdModel },
   { "hwid",   "hwid  hardware platform identifiers", DbgCmdHwid },
   { "pcie",   "pcie [status|init]  PCIe1 Renesas probe", DbgCmdPcie },
+  { "bootopt","bootopt  dump boot option volumes/entries", DbgCmdBootOpt },
 };
 
 STATIC BOOLEAN

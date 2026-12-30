@@ -12,6 +12,19 @@
 #include <Uefi.h>
 #include <Library/DrawUI.h>
 
+/* 主菜单「启动选项」当前选中的引导类型，对应主菜单「启动系统」。 */
+typedef enum {
+  ARMDECK_BOOT_SELECTION_ANDROID = 0,
+  ARMDECK_BOOT_SELECTION_LAST
+} ARMDECK_BOOT_SELECTION;
+
+/* 分区浏览页选中的文件类型（保存成「启动选项」里的已选文件项）。 */
+typedef enum {
+  ARMDECK_PICK_FILE_EFI = 0,
+  ARMDECK_PICK_FILE_LINUX,
+  ARMDECK_PICK_FILE_BOOTIMG
+} ARMDECK_PICK_FILE_KIND;
+
 /** 打开/重画「启动选项」页（主菜单进入，也用于滚动后重画）。**/
 EFI_STATUS
 ArmdeckBootOptionsShow (
@@ -84,6 +97,23 @@ ArmdeckBootOptionsInlineClose (
 CONST CHAR8 *
 ArmdeckBootOptionsInlineLabel (VOID);
 
+/** 当前「启动选项」选择：Android / 已提交的 Linux/EFI 启动项。 */
+ARMDECK_BOOT_SELECTION
+ArmdeckBootOptionsSelection (VOID);
+
+/** 分区浏览页选中文件：保存为启动选项里唯一的「已选文件」项，不启动。 */
+BOOLEAN
+ArmdeckBootOptionsPickFile (
+  IN UINT32                 VolKind,
+  IN UINT32                 Part,
+  IN UINT64                 VolBytes,
+  IN CONST CHAR8           *VolLabel,
+  IN ARMDECK_PICK_FILE_KIND Kind,
+  IN CONST CHAR8           *Dir,
+  IN CONST CHAR8           *FileName,
+  IN CONST CHAR8           *DisplayName
+  );
+
 /**
   从「上次启动」记录启动。在 LinuxLoader 的应用上下文调用；成功时不会返回，
   失败时返回错误，由调用方提示并回菜单。
@@ -116,6 +146,14 @@ ArmdeckBootEntriesLastError (
 VOID
 ArmdeckBootEntriesClearLast (
   VOID
+  );
+
+
+/** 调试：把启动选项卷/条目扫描结果按行写入 Out，返回写入长度。 */
+UINTN
+ArmdeckBootOptionsDebugDump (
+  OUT CHAR8  *Out,
+  IN  UINTN   Size
   );
 
 #endif /* _ARMDECK_BOOT_ENTRIES_H_ */

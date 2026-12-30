@@ -295,8 +295,18 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     RebootDevice (EMERGENCY_DLOAD);
     break;
   case CONTINUE:
-    /* Continue boot, no need to detect the keys'status */
-    KeyDetectExitRequested = TRUE;
+    /* 「启动系统」直接走「启动选项」当前选中的项目：
+     * Android -> 正常启动；Linux/EFI/已选文件 -> 原来的「上次启动」直启路径。 */
+    {
+      ARMDECK_BOOT_SELECTION Sel = ArmdeckBootOptionsSelection ();
+
+      if (Sel == ARMDECK_BOOT_SELECTION_LAST) {
+        ArmdeckMenuSetOneShotBootSource (ARMDECK_BOOT_SOURCE_LAST);
+      } else {
+        ArmdeckMenuSetOneShotBootSource (ARMDECK_BOOT_SOURCE_ANDROID);
+      }
+      KeyDetectExitRequested = TRUE;
+    }
     break;
   case BACK:
     VerifiedBootMenuShowScreen (MsgInfo, MsgInfo->LastMenuType);

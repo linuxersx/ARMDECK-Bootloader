@@ -38,6 +38,7 @@
 #include <Library/ArmdeckDebugRing.h>
 #include <Library/ArmdeckEspBrowse.h>
 #include <Library/ArmdeckBootLog.h>
+#include <Library/ArmdeckBootEntries.h>
 #include <Library/ArmdeckFat.h>
 #include <Library/ArmdeckFatFs.h>
 #include <Library/ArmdeckLog.h>
@@ -1771,17 +1772,52 @@ ArmdeckMenuEspAction (OPTION_MENU_INFO *OptionMenuInfo)
     break;
 
   case ARMDECK_ESP_FILE:
-    Status = ArmdeckMenuEspStartFile (OptionMenuInfo, mEspMenuArg[OptionItem]);
-    if (EFI_ERROR (Status)) {
-      AsciiSPrint (mEspFailReason, sizeof (mEspFailReason),
-                   "startfile err=0x%x long='%a' short='%a'",
-                   (UINT32)Status,
-                   mEspFileNames[mEspMenuArg[OptionItem]],
-                   mEspFileShortNames[mEspMenuArg[OptionItem]]);
-      /* v250: 失败后单独开一页，用菜单自绘把这次 boot log 铺出来 —— ConOut 的
-       * 字符网格在旋转状态下被算成只有五六行，日志走 ConOut 看不全；菜单自绘
-       * 不受这个限制。统一出口复位干净状态（Reason=NULL 时保留上面的原因）。 */
-      ArmdeckEspFailExit (OptionMenuInfo, NULL);
+    {
+      UINT32 FileIndex = mEspMenuArg[OptionItem];
+      CHAR8  Dir[160];
+      CHAR8  ShortName[ARMDECK_ESP_NAME_MAX];
+      CHAR8  DispName[ARMDECK_ESP_NAME_MAX];
+      ARMDECK_PICK_FILE_KIND PickKind = ARMDECK_PICK_FILE_EFI;
+      UINT32 Depth;
+
+      if (FileIndex >= mEspFileCount) {
+        break;
+      }
+      AsciiStrCpyS (ShortName, sizeof (ShortName),
+                    mEspFileShortNames[FileIndex]);
+      AsciiStrCpyS (DispName, sizeof (DispName), mEspFileNames[FileIndex]);
+      Dir[0] = '\\';
+      Dir[1] = '\0';
+      for (Depth = 1; Depth <= mEspDepth; Depth++) {
+        if (Depth > 1) {
+          AsciiStrCatS (Dir, sizeof (Dir), "\\");
+        }
+        AsciiStrCatS (Dir, sizeof (Dir), mEspPathNames[Depth]);
+      }
+      if (!ArmdeckEspNameIsKernel (ShortName) &&
+          !ArmdeckEspNameIsKernel (DispName)) {
+        PickKind = ARMDECK_PICK_FILE_EFI;
+      } else if ((AsciiStriCmp (ShortName, "boot.img") == 0) ||
+                 (AsciiStriCmp (DispName, "boot.img") == 0) ||
+                 (AsciiStriCmp (ShortName, "KERNEL") == 0) ||
+                 (AsciiStriCmp (DispName, "KERNEL") == 0)) {
+        PickKind = ARMDECK_PICK_FILE_BOOTIMG;
+      } else {
+        PickKind = ARMDECK_PICK_FILE_LINUX;
+      }
+      if (!ArmdeckBootOptionsPickFile (mEspVolKind[mEspVolPick],
+                                       mEspVolPart[mEspVolPick],
+                                       mEspVolBytes[mEspVolPick],
+                                       mEspVolLabel[mEspVolPick],
+                                       PickKind, Dir, ShortName, DispName)) {
+        ArmdeckEspFailExit (OptionMenuInfo,
+                            "Save selected file failed. Back to menu.");
+        break;
+      }
+      ArmdeckLog ("[ABL] esp: picked file kind=%u dir=%a file=%a\n",
+                  (UINT32)PickKind, Dir, ShortName);
+      ArmdeckEspResetState ();
+      VerifiedBootMenuRedrawMenu (OptionMenuInfo);
     }
     break;
 

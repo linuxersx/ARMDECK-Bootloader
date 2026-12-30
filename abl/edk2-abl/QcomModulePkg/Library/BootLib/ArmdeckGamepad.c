@@ -219,6 +219,8 @@ STATIC UINT32                     mGpLastSStatus;
 STATIC UINT8                      mGpFamily;
 STATIC UINT8                      mGpNintendo;
 STATIC CHAR8                      mGpModel[48];
+STATIC UINT32                     mGpUsbVid;
+STATIC UINT32                     mGpUsbPid;
 STATIC UINT8                      mGpRaw[64];
 STATIC BOOLEAN                    mGpSpiReady;
 STATIC UINTN                      mGpRawLen;
@@ -955,6 +957,38 @@ GpUsbHidPoll (
   CopyMem (mGpRaw, Rep, Len);
   mGpRawLen = Len;
 
+  /*
+   * Linux 的 armdeck-device-quirks 会把 Pocket MCU 切到 Xbox 360 模式，
+   * 枚举为 045e:028e，报告是标准 xpad (Xbox 360 wired) 布局；不能按
+   * AYANEO 原生 16 字节报告解析，否则 D-pad/A/B 全部错位。
+   * Linux armdeck-device-quirks switches Pocket MCU to Xbox 360 mode,
+   * enumerating as 045e:028e with the standard xpad report layout.
+   */
+  if ((mGpUsbVid == 0x045EU) && (mGpUsbPid == 0x028EU)) {
+    UINT8 Dpad;
+
+    if (Rep[0] != 0x00) {
+      return;
+    }
+    Dpad = (UINT8)(Rep[2] & 0x0F);
+    if (Dpad & BIT0) Keys |= BIT0;  /* up */
+    if (Dpad & BIT1) Keys |= BIT1;  /* down */
+    if (Dpad & BIT2) Keys |= BIT2;  /* left */
+    if (Dpad & BIT3) Keys |= BIT3;  /* right */
+    /* data[3]: bit4=A (south, physical down), bit5=B (east, physical right) */
+    if (Rep[3] & BIT4) Keys |= BIT7;
+    if (Rep[3] & BIT5) Keys |= BIT6;
+    mGpKeys = Keys;
+
+    mGpTrigL = Rep[4];
+    mGpTrigR = Rep[5];
+    mGpAxes[0] = (INT16)(Rep[6] | ((UINT16)Rep[7] << 8));
+    mGpAxes[1] = (INT16)(~((INT16)(Rep[8] | ((UINT16)Rep[9] << 8))));
+    mGpAxes[2] = (INT16)(Rep[10] | ((UINT16)Rep[11] << 8));
+    mGpAxes[3] = (INT16)(~((INT16)(Rep[12] | ((UINT16)Rep[13] << 8))));
+    return;
+  }
+
   Hat = (UINT8)(Rep[8] & 0x0F);
   switch (Hat) {
     case 1: Keys |= BIT0; break;                 /* up */
@@ -1039,6 +1073,8 @@ GpInitUsbHid (
     return;
   }
   ArmdeckPcieUsbGetInfo (&U);
+  mGpUsbVid = U.AyaneoVid;
+  mGpUsbPid = U.AyaneoPid;
   if ((U.AyaneoVid == 0) || (U.IntEp == 0)) {
     mGpStage = GP_STAGE_USB_NO_DEV;
     return;
@@ -1185,6 +1221,8 @@ GpInit (
   mGpReady = FALSE;
   mGpUseGeni = FALSE;
   mGpFamily = GP_FAM_RSINPUT;
+  mGpUsbVid = 0;
+  mGpUsbPid = 0;
   mGpNintendo = 1;
   AsciiStrCpyS (mGpModel, sizeof (mGpModel), "AYN Odin 3");
   mGpChipId = ChipId;
@@ -1595,60 +1633,72 @@ ArmdeckGamepadDiag (
     GpDiagLine (Out, Size, Line);
   }
 
-  C83 = MmioRead32 (GP_TLMM_BASE + 83U * GP_TLMM_STRIDE);
-  I83 = MmioRead32 (GP_TLMM_BASE + 83U * GP_TLMM_STRIDE + GP_TLMM_IO_OFF);
-  C85 = MmioRead32 (GP_TLMM_BASE + 85U * GP_TLMM_STRIDE);
-  I85 = MmioRead32 (GP_TLMM_BASE + 85U * GP_TLMM_STRIDE + GP_TLMM_IO_OFF);
-  C30 = MmioRead32 (GP_TLMM_BASE + 30U * GP_TLMM_STRIDE);
-  I30 = MmioRead32 (GP_TLMM_BASE + 30U * GP_TLMM_STRIDE + GP_TLMM_IO_OFF);
-  C31 = MmioRead32 (GP_TLMM_BASE + 31U * GP_TLMM_STRIDE);
-  I31 = MmioRead32 (GP_TLMM_BASE + 31U * GP_TLMM_STRIDE + GP_TLMM_IO_OFF);
-  AsciiSPrint (Line, sizeof (Line), "GPIO83 c=%x i=%x 85 c=%x i=%x",
-               C83, I83, C85, I85);
-  GpDiagLine (Out, Size, Line);
-  AsciiSPrint (Line, sizeof (Line), "GPIO30 c=%x i=%x 31 c=%x i=%x",
-               C30, I30, C31, I31);
-  GpDiagLine (Out, Size, Line);
+  if (mGpFamily == GP_FAM_USBHID) {
+    ARMDECK_USB_INFO U;
 
-  GSt = MmioRead32 (UartBase + GP_REG_GENI_STATUS);
-  GTx = MmioRead32 (UartBase + GP_REG_GENI_TX_FIFO_STATUS);
-  GRx = MmioRead32 (UartBase + GP_REG_GENI_RX_FIFO_STATUS);
-  GM  = MmioRead32 (UartBase + GP_REG_GENI_M_IRQ_STATUS);
-  GS  = MmioRead32 (UartBase + GP_REG_GENI_S_IRQ_STATUS);
-  FwRev = MmioRead32 (UartBase + GP_REG_GENI_FW_REVISION);
-  QupHw = MmioRead32 (GP_QUPV3_2_BASE + GP_REG_QUPV3_HW_VER);
-  Hw0 = MmioRead32 (UartBase + GP_REG_GENI_HW_PARAM_0);
-  Hw1 = MmioRead32 (UartBase + GP_REG_GENI_HW_PARAM_1);
-  TxCfg = MmioRead32 (UartBase + GP_REG_UART_TX_TRANS_CFG);
-  RxCfg = MmioRead32 (UartBase + GP_REG_UART_RX_TRANS_CFG);
-  TxStop = MmioRead32 (UartBase + GP_REG_UART_TX_STOP_BIT_LEN);
-  AsciiSPrint (Line, sizeof (Line), "GENI st=%x tx=%x rx=%x", GSt, GTx, GRx);
-  GpDiagLine (Out, Size, Line);
-  AsciiSPrint (Line, sizeof (Line), "GENI m=%x s=%x", GM, GS);
-  GpDiagLine (Out, Size, Line);
-  AsciiSPrint (Line, sizeof (Line), "GENI hw=%x fwrev=%x", QupHw, FwRev);
-  GpDiagLine (Out, Size, Line);
-  AsciiSPrint (Line, sizeof (Line), "GENI fifo0=%x fifo1=%x", Hw0, Hw1);
-  GpDiagLine (Out, Size, Line);
-  AsciiSPrint (Line, sizeof (Line), "GENI txcfg=%x rxcfg=%x stop=%x",
-               TxCfg, RxCfg, TxStop);
-  GpDiagLine (Out, Size, Line);
+    ArmdeckPcieUsbGetInfo (&U);
+    AsciiSPrint (Line, sizeof (Line), "USB vid=%x pid=%x int=%u ep=%x",
+                 U.AyaneoVid, U.AyaneoPid, U.Interface, U.IntEp);
+    GpDiagLine (Out, Size, Line);
+    AsciiSPrint (Line, sizeof (Line), "USB max=%u dev=%u st=%u bus=%x",
+                 U.IntMax, U.Devices, U.Started, U.BusStatus);
+    GpDiagLine (Out, Size, Line);
+  } else {
+    C83 = MmioRead32 (GP_TLMM_BASE + 83U * GP_TLMM_STRIDE);
+    I83 = MmioRead32 (GP_TLMM_BASE + 83U * GP_TLMM_STRIDE + GP_TLMM_IO_OFF);
+    C85 = MmioRead32 (GP_TLMM_BASE + 85U * GP_TLMM_STRIDE);
+    I85 = MmioRead32 (GP_TLMM_BASE + 85U * GP_TLMM_STRIDE + GP_TLMM_IO_OFF);
+    C30 = MmioRead32 (GP_TLMM_BASE + 30U * GP_TLMM_STRIDE);
+    I30 = MmioRead32 (GP_TLMM_BASE + 30U * GP_TLMM_STRIDE + GP_TLMM_IO_OFF);
+    C31 = MmioRead32 (GP_TLMM_BASE + 31U * GP_TLMM_STRIDE);
+    I31 = MmioRead32 (GP_TLMM_BASE + 31U * GP_TLMM_STRIDE + GP_TLMM_IO_OFF);
+    AsciiSPrint (Line, sizeof (Line), "GPIO83 c=%x i=%x 85 c=%x i=%x",
+                 C83, I83, C85, I85);
+    GpDiagLine (Out, Size, Line);
+    AsciiSPrint (Line, sizeof (Line), "GPIO30 c=%x i=%x 31 c=%x i=%x",
+                 C30, I30, C31, I31);
+    GpDiagLine (Out, Size, Line);
 
-  ClkCmd = MmioRead32 (RcgBase);
-  ClkCfg = MmioRead32 (RcgBase + 4);
-  ClkM   = MmioRead32 (RcgBase + 8);
-  ClkN   = MmioRead32 (RcgBase + 0xC);
-  ClkD   = MmioRead32 (RcgBase + 0x10);
-  SerM   = MmioRead32 (UartBase + GP_REG_GENI_SER_M_CLK_CFG);
-  SerS   = MmioRead32 (UartBase + GP_REG_GENI_SER_S_CLK_CFG);
-  ClkSel = MmioRead32 (UartBase + GP_REG_GENI_CLK_SEL);
-  Vote   = MmioRead32 (VoteReg);
-  AsciiSPrint (Line, sizeof (Line), "CLK cmd=%x cfg=%x m=%x n=%x d=%x",
-               ClkCmd, ClkCfg, ClkM, ClkN, ClkD);
-  GpDiagLine (Out, Size, Line);
-  AsciiSPrint (Line, sizeof (Line), "CLK ser=%x/%x sel=%x vote=%x",
-               SerM, SerS, ClkSel, Vote);
-  GpDiagLine (Out, Size, Line);
+    GSt = MmioRead32 (UartBase + GP_REG_GENI_STATUS);
+    GTx = MmioRead32 (UartBase + GP_REG_GENI_TX_FIFO_STATUS);
+    GRx = MmioRead32 (UartBase + GP_REG_GENI_RX_FIFO_STATUS);
+    GM  = MmioRead32 (UartBase + GP_REG_GENI_M_IRQ_STATUS);
+    GS  = MmioRead32 (UartBase + GP_REG_GENI_S_IRQ_STATUS);
+    FwRev = MmioRead32 (UartBase + GP_REG_GENI_FW_REVISION);
+    QupHw = MmioRead32 (GP_QUPV3_2_BASE + GP_REG_QUPV3_HW_VER);
+    Hw0 = MmioRead32 (UartBase + GP_REG_GENI_HW_PARAM_0);
+    Hw1 = MmioRead32 (UartBase + GP_REG_GENI_HW_PARAM_1);
+    TxCfg = MmioRead32 (UartBase + GP_REG_UART_TX_TRANS_CFG);
+    RxCfg = MmioRead32 (UartBase + GP_REG_UART_RX_TRANS_CFG);
+    TxStop = MmioRead32 (UartBase + GP_REG_UART_TX_STOP_BIT_LEN);
+    AsciiSPrint (Line, sizeof (Line), "GENI st=%x tx=%x rx=%x", GSt, GTx, GRx);
+    GpDiagLine (Out, Size, Line);
+    AsciiSPrint (Line, sizeof (Line), "GENI m=%x s=%x", GM, GS);
+    GpDiagLine (Out, Size, Line);
+    AsciiSPrint (Line, sizeof (Line), "GENI hw=%x fwrev=%x", QupHw, FwRev);
+    GpDiagLine (Out, Size, Line);
+    AsciiSPrint (Line, sizeof (Line), "GENI fifo0=%x fifo1=%x", Hw0, Hw1);
+    GpDiagLine (Out, Size, Line);
+    AsciiSPrint (Line, sizeof (Line), "GENI txcfg=%x rxcfg=%x stop=%x",
+                 TxCfg, RxCfg, TxStop);
+    GpDiagLine (Out, Size, Line);
+
+    ClkCmd = MmioRead32 (RcgBase);
+    ClkCfg = MmioRead32 (RcgBase + 4);
+    ClkM   = MmioRead32 (RcgBase + 8);
+    ClkN   = MmioRead32 (RcgBase + 0xC);
+    ClkD   = MmioRead32 (RcgBase + 0x10);
+    SerM   = MmioRead32 (UartBase + GP_REG_GENI_SER_M_CLK_CFG);
+    SerS   = MmioRead32 (UartBase + GP_REG_GENI_SER_S_CLK_CFG);
+    ClkSel = MmioRead32 (UartBase + GP_REG_GENI_CLK_SEL);
+    Vote   = MmioRead32 (VoteReg);
+    AsciiSPrint (Line, sizeof (Line), "CLK cmd=%x cfg=%x m=%x n=%x d=%x",
+                 ClkCmd, ClkCfg, ClkM, ClkN, ClkD);
+    GpDiagLine (Out, Size, Line);
+    AsciiSPrint (Line, sizeof (Line), "CLK ser=%x/%x sel=%x vote=%x",
+                 SerM, SerS, ClkSel, Vote);
+    GpDiagLine (Out, Size, Line);
+  }
 
   if (mGpRawLen == 0) {
     AsciiSPrint (Line, sizeof (Line), "RAW none");
