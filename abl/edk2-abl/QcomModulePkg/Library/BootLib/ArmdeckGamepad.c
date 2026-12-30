@@ -983,6 +983,34 @@ GpUsbHidPoll (
   mGpAxes[3] = (INT16)(Rep[6] | ((UINT16)Rep[7] << 8));
 }
 
+STATIC BOOLEAN
+GpUsbHidModelAllowed (
+  IN UINT32       ChipId,
+  IN CONST CHAR8 *Model
+  )
+{
+  UINTN i;
+  STATIC CONST CHAR8 *m8550UsbModels[] = {
+    "AYANEO Pocket ACE", "AYANEO Pocket DS", "AYANEO Pocket DMG",
+    "AYANEO Pocket EVO", "AYANEO Pocket S 1K", "AYANEO Pocket S 2K",
+    "AYANEO Pocket S Mini"
+  };
+  STATIC CONST CHAR8 *m8650UsbModels[] = {
+    "AYANEO Pocket S2 (Pro)", "KONKR Pocket FIT"
+  };
+  if (Model == NULL) return FALSE;
+  if ((ChipId == GP_CHIP_SM8550) || (ChipId == GP_CHIP_SM8550B)) {
+    for (i = 0; i < ARRAY_SIZE (m8550UsbModels); i++) {
+      if (AsciiStrCmp (Model, m8550UsbModels[i]) == 0) return TRUE;
+    }
+  } else if (ChipId == GP_CHIP_SM8650) {
+    for (i = 0; i < ARRAY_SIZE (m8650UsbModels); i++) {
+      if (AsciiStrCmp (Model, m8650UsbModels[i]) == 0) return TRUE;
+    }
+  }
+  return FALSE;
+}
+
 STATIC VOID
 GpInitUsbHid (
   IN UINT32 ChipId
@@ -997,9 +1025,9 @@ GpInitUsbHid (
   mGpReady = FALSE;
   mGpStage = GP_STAGE_USB_HID;
 
-  /* Strict model gate: only Pocket ACE has this PCIe1 Renesas USB path
-   * verified; other AYANEO models keep waiting until individually validated. */
-  if (AsciiStrCmp (mGpModel, "AYANEO Pocket ACE") != 0) {
+  /* Strict chip+model gate: only known AYANEO USB HID models may touch
+   * PCIe1/Renesas/xHCI on their matching SoC family. */
+  if (!GpUsbHidModelAllowed (ChipId, mGpModel)) {
     return;
   }
   if (!ArmdeckPcieInit ()) {
@@ -1030,6 +1058,33 @@ GpInitUsbHid (
   mGpTrigL = 0;
   mGpTrigR = 0;
   ZeroMem (mGpAxes, sizeof (mGpAxes));
+}
+
+STATIC VOID
+GpInit8650 (
+  IN UINT32  ChipId
+  )
+{
+  CHAR8  Model[64];
+  UINTN  i;
+  STATIC CONST CHAR8 *m8650UsbModels[] = {
+    "AYANEO Pocket S2 (Pro)", "KONKR Pocket FIT"
+  };
+
+  mGpChipId = ChipId;
+  mGpModel[0] = '\0';
+  ArmdeckModelGetSelectedNv (Model, sizeof (Model));
+  if (Model[0] == '\0') {
+    (VOID)ArmdeckModelDetectInternal (Model, sizeof (Model));
+  }
+  for (i = 0; i < ARRAY_SIZE (m8650UsbModels); i++) {
+    if (AsciiStrCmp (Model, m8650UsbModels[i]) == 0) {
+      AsciiStrCpyS (mGpModel, sizeof (mGpModel), Model);
+      GpInitUsbHid (ChipId);
+      return;
+    }
+  }
+  mGpStage = GP_STAGE_NEED_MODEL;
 }
 
 STATIC VOID
@@ -1136,6 +1191,10 @@ GpInit (
 
   if ((ChipId == GP_CHIP_SM8550) || (ChipId == GP_CHIP_SM8550B)) {
     GpInit8550 (ChipId);
+    return;
+  }
+  if (ChipId == GP_CHIP_SM8650) {
+    GpInit8650 (ChipId);
     return;
   }
   if ((ChipId != GP_CHIP_SM8750) && (ChipId != GP_CHIP_SM8750B)) {

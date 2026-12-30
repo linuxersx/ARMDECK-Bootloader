@@ -15,12 +15,14 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/ArmdeckPcie.h>
 #include <Library/ArmdeckLog.h>
+#include <Library/ArmdeckModel.h>
 #include <Library/DxeServicesTableLib.h>
 
 extern UINT32 ArmdeckBoardChipId (VOID);
 
 #define PCIE_CHIP_SM8550 0x207U
 #define PCIE_CHIP_SM8550B 0x259U
+#define PCIE_CHIP_SM8650 0x22DU
 
 #define PCIE_GCC_BASE    0x00100000UL
 #define PCIE_TCSR_BASE   0x01FC0000UL
@@ -62,11 +64,16 @@ extern UINT32 ArmdeckBoardChipId (VOID);
 #define GCC_PCIE1_PHYAUX_MUX 0x8D094
 #define GCC_PCIE1_PIPE_MUX   0x8D078
 
-/* TLMM */
+/* SM8550 TLMM */
 #define TLMM_PIN_PCIEPWR     52U
 #define TLMM_PIN_UPD33       10U
 #define TLMM_PIN_UPD10       13U
 #define TLMM_PIN_UPD18       18U
+/* SM8650 TLMM */
+#define TLMM8650_PIN_PCIEPWR 28U
+#define TLMM8650_PIN_UPD33   121U
+#define TLMM8650_PIN_UPD10   122U
+#define TLMM8650_PIN_UPD18   123U
 #define TLMM_PIN_PERST       97U
 #define TLMM_PIN_CLKREQ      98U
 #define TLMM_PIN_WAKE        99U
@@ -211,6 +218,34 @@ STATIC CONST PCIE_PHY_REG gPciePhy_rx[] = {
   { 0x00e0, 0x00 },
 };
 STATIC CONST UINT16 gPciePhy_rxBase = 0x0200;
+STATIC CONST PCIE_PHY_REG gPciePhy_rx_sm8650[] = {
+  { 0x0008, 0x0a },
+  { 0x000c, 0x0a },
+  { 0x0020, 0x16 },
+  { 0x0034, 0x00 },
+  { 0x009c, 0x82 },
+  { 0x00b4, 0x05 },
+  { 0x00e8, 0x0a },
+  { 0x010c, 0x0d },
+  { 0x0120, 0x0b },
+  { 0x0148, 0x1c },
+  { 0x0188, 0x20 },
+  { 0x0194, 0x38 },
+  { 0x01f4, 0xd3 },
+  { 0x01f8, 0xd3 },
+  { 0x01fc, 0x00 },
+  { 0x0200, 0x9a },
+  { 0x0204, 0x06 },
+  { 0x0208, 0xb6 },
+  { 0x020c, 0xee },
+  { 0x0210, 0x23 },
+  { 0x0214, 0x9b },
+  { 0x0218, 0x60 },
+  { 0x021c, 0xdf },
+  { 0x0220, 0x43 },
+  { 0x0224, 0x76 },
+  { 0x0228, 0xff },
+};
 
 // PCS 0x1200
 STATIC CONST PCIE_PHY_REG gPciePhy_pcs[] = {
@@ -280,6 +315,8 @@ PcieMapAll (
   PcieMapMmio ((EFI_PHYSICAL_ADDRESS) 0x40000000UL, 0x200000);
   PcieMapMmio ((EFI_PHYSICAL_ADDRESS) 0x0C400000UL, 0x200000);
   PcieMapMmio ((EFI_PHYSICAL_ADDRESS) 0x17A00000UL, 0x40000);
+  PcieMapMmio ((EFI_PHYSICAL_ADDRESS) 0x01FC0000UL, 0x40000);
+  PcieMapMmio ((EFI_PHYSICAL_ADDRESS) 0x15000000UL, 0x100000);
 }
 
 STATIC VOID PcieSmmuAllowPcie1 (VOID);
@@ -297,6 +334,48 @@ STATIC UINT32 mPciePhyRaw;
 STATIC UINT32 mPcieParfLtssm;
 STATIC BOOLEAN mPcieInited;
 STATIC UINT32 mPcieStopStep = 0;
+
+STATIC BOOLEAN
+PcieModelAllowed (
+  IN UINT32       Chip,
+  IN CONST CHAR8 *Model
+  )
+{
+  UINTN i;
+  STATIC CONST CHAR8 *m8550UsbModels[] = {
+    "AYANEO Pocket ACE", "AYANEO Pocket DS", "AYANEO Pocket DMG",
+    "AYANEO Pocket EVO", "AYANEO Pocket S 1K", "AYANEO Pocket S 2K",
+    "AYANEO Pocket S Mini"
+  };
+  STATIC CONST CHAR8 *m8650UsbModels[] = {
+    "AYANEO Pocket S2 (Pro)", "KONKR Pocket FIT"
+  };
+  if (Model == NULL) return FALSE;
+  if ((Chip == PCIE_CHIP_SM8550) || (Chip == PCIE_CHIP_SM8550B)) {
+    for (i = 0; i < ARRAY_SIZE (m8550UsbModels); i++) {
+      if (AsciiStrCmp (Model, m8550UsbModels[i]) == 0) return TRUE;
+    }
+  } else if (Chip == PCIE_CHIP_SM8650) {
+    for (i = 0; i < ARRAY_SIZE (m8650UsbModels); i++) {
+      if (AsciiStrCmp (Model, m8650UsbModels[i]) == 0) return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+STATIC BOOLEAN
+PcieBoardAllowed (
+  IN UINT32 Chip
+  )
+{
+  CHAR8 Model[64];
+  Model[0] = '\0';
+  ArmdeckModelGetSelectedNv (Model, sizeof (Model));
+  if (Model[0] == '\0') {
+    (VOID)ArmdeckModelDetectInternal (Model, sizeof (Model));
+  }
+  return PcieModelAllowed (Chip, Model);
+}
 
 STATIC VOID
 PcieGpioOut (
@@ -391,14 +470,16 @@ PcieClockInit (
 {
   UINT32 V;
   UINTN i;
+  UINT32 ClkRefOff = (mPcieChip == PCIE_CHIP_SM8650) ? 0x31114U : 0x15114U;
+  UINT32 CollapseReg = (mPcieChip == PCIE_CHIP_SM8650) ? 0x5214CU : GCC_PCIE1_COLLAPSE;
   /* TCSR PCIe1 refclk enable */
-  V = MmioRead32 (PCIE_TCSR_BASE + 0x15114);
-  MmioWrite32 (PCIE_TCSR_BASE + 0x15114, V | BIT0);
+  V = MmioRead32 (PCIE_TCSR_BASE + ClkRefOff);
+  MmioWrite32 (PCIE_TCSR_BASE + ClkRefOff, V | BIT0);
 
   /* Clear GDSC collapse requests so both PCIe1 and PHY domains stay on */
-  V = MmioRead32 (PCIE_GCC_BASE + GCC_PCIE1_COLLAPSE);
+  V = MmioRead32 (PCIE_GCC_BASE + CollapseReg);
   V &= ~((BIT1) | (BIT4));
-  MmioWrite32 (PCIE_GCC_BASE + GCC_PCIE1_COLLAPSE, V);
+  MmioWrite32 (PCIE_GCC_BASE + CollapseReg, V);
   gBS->Stall (10);
 
   /* Wait for both GDSC power-up complete bits (CFG_GDSCR bit16). */
@@ -473,9 +554,17 @@ PciePhyInit (
   /* tables */
   PciePhyApply (PCIE_PHY_BASE + PHY_SERDES, gPciePhy_serdes, ARRAY_SIZE (gPciePhy_serdes));
   PciePhyApply (PCIE_PHY_BASE + PHY_TX, gPciePhy_tx, ARRAY_SIZE (gPciePhy_tx));
-  PciePhyApply (PCIE_PHY_BASE + PHY_RX, gPciePhy_rx, ARRAY_SIZE (gPciePhy_rx));
+  if (mPcieChip == PCIE_CHIP_SM8650) {
+    PciePhyApply (PCIE_PHY_BASE + PHY_RX, gPciePhy_rx_sm8650, ARRAY_SIZE (gPciePhy_rx_sm8650));
+  } else {
+    PciePhyApply (PCIE_PHY_BASE + PHY_RX, gPciePhy_rx, ARRAY_SIZE (gPciePhy_rx));
+  }
   PciePhyApply (PCIE_PHY_BASE + PHY_TX2, gPciePhy_tx, ARRAY_SIZE (gPciePhy_tx));
-  PciePhyApply (PCIE_PHY_BASE + PHY_RX2, gPciePhy_rx, ARRAY_SIZE (gPciePhy_rx));
+  if (mPcieChip == PCIE_CHIP_SM8650) {
+    PciePhyApply (PCIE_PHY_BASE + PHY_RX2, gPciePhy_rx_sm8650, ARRAY_SIZE (gPciePhy_rx_sm8650));
+  } else {
+    PciePhyApply (PCIE_PHY_BASE + PHY_RX2, gPciePhy_rx, ARRAY_SIZE (gPciePhy_rx));
+  }
   PciePhyApply (PCIE_PHY_BASE + PHY_PCS, gPciePhy_pcs, ARRAY_SIZE (gPciePhy_pcs));
   PciePhyApply (PCIE_PHY_BASE + PHY_PCS_MISC, gPciePhy_pcs_misc, ARRAY_SIZE (gPciePhy_pcs_misc));
   PciePhyApply (PCIE_PHY_BASE + PHY_LNSHRD, gPciePhy_ln_shrd, ARRAY_SIZE (gPciePhy_ln_shrd));
@@ -658,17 +747,29 @@ ArmdeckPcieInit (
   mPcieStage = 1;
   Chip = ArmdeckBoardChipId ();
   mPcieChip = Chip;
-  if ((Chip != PCIE_CHIP_SM8550) && (Chip != PCIE_CHIP_SM8550B)) {
+  if ((Chip != PCIE_CHIP_SM8550) && (Chip != PCIE_CHIP_SM8550B) &&
+      (Chip != PCIE_CHIP_SM8650)) {
     mPcieStage = 2;
+    return FALSE;
+  }
+  if (!PcieBoardAllowed (Chip)) {
+    mPcieStage = 3;
     return FALSE;
   }
 
   PcieMapAll ();
   /* power rails and reset pin */
-  PcieGpioOut (TLMM_PIN_PCIEPWR, TRUE);
-  PcieGpioOut (TLMM_PIN_UPD18, TRUE);
-  PcieGpioOut (TLMM_PIN_UPD10, TRUE);
-  PcieGpioOut (TLMM_PIN_UPD33, TRUE);
+  if (Chip == PCIE_CHIP_SM8650) {
+    PcieGpioOut (TLMM8650_PIN_PCIEPWR, TRUE);
+    PcieGpioOut (TLMM8650_PIN_UPD18, TRUE);
+    PcieGpioOut (TLMM8650_PIN_UPD10, TRUE);
+    PcieGpioOut (TLMM8650_PIN_UPD33, TRUE);
+  } else {
+    PcieGpioOut (TLMM_PIN_PCIEPWR, TRUE);
+    PcieGpioOut (TLMM_PIN_UPD18, TRUE);
+    PcieGpioOut (TLMM_PIN_UPD10, TRUE);
+    PcieGpioOut (TLMM_PIN_UPD33, TRUE);
+  }
   /* PERST# active low: assert (low) */
   PcieGpioOut (TLMM_PIN_PERST, FALSE);
   PcieGpioInput (TLMM_PIN_WAKE, TRUE);
@@ -1067,21 +1168,41 @@ PcieRpmhSendOne (
   return Status;
 }
 
-BOOLEAN
-ArmdeckPcieRpmhL3c (
-  VOID
+STATIC BOOLEAN
+PcieRpmhEnableRail (
+  IN CONST CHAR8 *Name,
+  IN UINT32       MilliVolts,
+  IN UINT32       FallbackAddr
   )
 {
-  const UINT32 Addr = 0x42C00U;
+  UINT32 Addr = ArmdeckPcieCmdDbAddr (Name);
   UINT32 St;
-  /* Voltage 900mV, HPM mode, enable. */
-  St = PcieRpmhSendOne (Addr + 0, 900);
+  if (Addr == 0) Addr = FallbackAddr;
+  if (Addr == 0) return FALSE;
+  St = PcieRpmhSendOne (Addr + 0, MilliVolts);
   if (St == 0xFFFFFFFFU || St == 0xFFFFFFFEU || St == 0xFFFFFFFDU) return FALSE;
   St = PcieRpmhSendOne (Addr + 8, 7);
   if (St == 0xFFFFFFFFU || St == 0xFFFFFFFEU || St == 0xFFFFFFFDU) return FALSE;
   St = PcieRpmhSendOne (Addr + 4, 1);
   if (St == 0xFFFFFFFFU || St == 0xFFFFFFFEU || St == 0xFFFFFFFDU) return FALSE;
   return TRUE;
+}
+
+BOOLEAN
+ArmdeckPcieRpmhL3c (
+  VOID
+  )
+{
+  if (mPcieChip == PCIE_CHIP_SM8650) {
+    BOOLEAN Ok = TRUE;
+    /* SM8650: ldoe3 = PCIe1 PHY 0.9V, ldoi1 = QREF 0.9V, ldoi3 = PLL 1.2V. */
+    if (!PcieRpmhEnableRail ("ldoe3", 900, 0)) Ok = FALSE;
+    if (!PcieRpmhEnableRail ("ldoi1", 900, 0)) Ok = FALSE;
+    if (!PcieRpmhEnableRail ("ldoi3", 1200, 0)) Ok = FALSE;
+    return Ok;
+  }
+  /* SM8550: ldoc3 = PCIe1 PHY 0.9V. */
+  return PcieRpmhEnableRail ("ldoc3", 900, 0x42C00U);
 }
 
 extern CONST UINT32 gArmdeckRenesasFw[];
@@ -1214,7 +1335,8 @@ ArmdeckPcieRenesasSetupXhci (
   PcieCfgWrite16 (0x04, (UINT16)(PcieCfgRead16 (0x04) | 0x0406U));
   gBS->Stall (10);
   if ((ArmdeckBoardChipId () == PCIE_CHIP_SM8550) ||
-      (ArmdeckBoardChipId () == PCIE_CHIP_SM8550B)) {
+      (ArmdeckBoardChipId () == PCIE_CHIP_SM8550B) ||
+      (ArmdeckBoardChipId () == PCIE_CHIP_SM8650)) {
     PcieSmmuAllowPcie1 ();
   }
   ArmdeckPcieAtuSetupMem (BarCpu, BarPci, Size);
@@ -1280,8 +1402,8 @@ PcieSmmuAllowPcie1 (
   VOID
   )
 {
-  /* SM8550 apps_smmu at 0x15000000 has the Qualcomm S2CR bypass quirk.
-   * Allow the PCIe1 root port and the Renesas downstream device streams. */
+  /* SM8550/SM8650 apps_smmu at 0x15000000 has the Qualcomm S2CR bypass
+   * quirk. Allow the PCIe1 root port and the Renesas downstream streams. */
   PcieSmmuBypassStream (0x1480);
   PcieSmmuBypassStream (0x1481);
 }
