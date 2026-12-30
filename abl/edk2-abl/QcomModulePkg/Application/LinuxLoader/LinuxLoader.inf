@@ -103,6 +103,8 @@
 	FastbootLib
 	UbsanLib
 	Lz4Lib
+	XhciLib
+	UsbBusLib
 
 [LibraryClasses.AARCH64]
 	AesLib
@@ -110,6 +112,7 @@
 	Lz4Lib
 
 [Guids]
+	gEfiEventExitBootServicesGuid
 	gEfiFileInfoGuid
 	gEfiEventReadyToBootGuid
 	gEfiHobListGuid

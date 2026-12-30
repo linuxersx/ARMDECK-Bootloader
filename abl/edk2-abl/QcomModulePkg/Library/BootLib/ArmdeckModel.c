@@ -381,6 +381,14 @@ ArmdeckModelSave (CONST CHAR8 *Model)
 }
 
 VOID
+ArmdeckModelSetSelected (IN CONST CHAR8 *Model)
+{
+  if ((Model != NULL) && (Model[0] != '\0')) {
+    ArmdeckModelSave (Model);
+  }
+}
+
+VOID
 ArmdeckModelClearSelected (VOID)
 {
   /* 用写入时同一个 mModelGuid 删除（DataSize = 0 即删除），避免与调用方使用

@@ -3705,10 +3705,42 @@ FbArmdeckDbgOut (IN CONST CHAR8 *Line)
   WaitForTransferComplete ();
 }
 
+STATIC VOID CmdOemArmdeckDiag (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
+STATIC VOID CmdOemArmdeckGpRaw (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
+STATIC VOID CmdOemArmdeckGpWatch (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
+
 STATIC VOID
 CmdOemArmdeckDbg (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 {
-  BOOLEAN Ok = ArmdeckDebugExec (Arg, FbArmdeckDbgOut);
+  CONST CHAR8 *P = Arg;
+  CONST CHAR8 *Q;
+  UINTN Len;
+  BOOLEAN Ok;
+
+  if (P != NULL) {
+    while (*P == ' ') {
+      P++;
+    }
+  }
+  /* 子命令：diag / gp-raw / gp-watch 走旧的专用测试路径 */
+  Q = P;
+  while ((Q != NULL) && (*Q != '\0') && (*Q != ' ')) {
+    Q++;
+  }
+  Len = (P != NULL && Q != NULL) ? (UINTN)(Q - P) : 0;
+  if ((Len == 4) && (AsciiStrnCmp (P, "diag", 4) == 0)) {
+    CmdOemArmdeckDiag ("", Data, Size);
+    return;
+  }
+  if ((Len == 6) && (AsciiStrnCmp (P, "gp-raw", 6) == 0)) {
+    CmdOemArmdeckGpRaw ("", Data, Size);
+    return;
+  }
+  if ((Len == 8) && (AsciiStrnCmp (P, "gp-watch", 8) == 0)) {
+    CmdOemArmdeckGpWatch (Q, Data, Size);
+    return;
+  }
+  Ok = ArmdeckDebugExec (Arg, FbArmdeckDbgOut);
   if (Ok) {
     FastbootOkay ("ok");
   } else {
@@ -4270,10 +4302,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
       {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
       {"oem device-info", CmdOemDevinfo},
-      {"oem armdeck-diag", CmdOemArmdeckDiag},
       {"oem armdeck-dbg", CmdOemArmdeckDbg},
-      {"oem armdeck-gp-raw", CmdOemArmdeckGpRaw},
-      {"oem armdeck-gp-watch", CmdOemArmdeckGpWatch},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif

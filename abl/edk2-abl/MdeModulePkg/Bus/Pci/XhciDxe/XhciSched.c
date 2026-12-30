@@ -9,6 +9,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 #include "Xhci.h"
 
+
 /**
   Create a command transfer TRB to support XHCI command interfaces.
 
@@ -615,10 +616,7 @@ XhcInitSched (
   // Allocate EventRing for Cmd, Ctrl, Bulk, Interrupt, AsynInterrupt transfer
   //
   CreateEventRing (Xhc, &Xhc->EventRing);
-  DEBUG ((DEBUG_INFO, "XhcInitSched: Created CMD ring [%p~%p) EVENT ring [%p~%p)\n",
-    Xhc->CmdRing.RingSeg0,        (UINTN)Xhc->CmdRing.RingSeg0 + sizeof (TRB_TEMPLATE) * CMD_RING_TRB_NUMBER,
-    Xhc->EventRing.EventRingSeg0, (UINTN)Xhc->EventRing.EventRingSeg0 + sizeof (TRB_TEMPLATE) * EVENT_RING_TRB_NUMBER
-    ));
+  /* final debug print removed for embedded ABL */
 }
 
 /**
@@ -850,9 +848,8 @@ CreateEventRing (
     XHC_HIGH_32BIT((UINT64)(UINTN)ERSTPhy)
     );
   //
-  // Need set IMAN IE bit to enble the ring interrupt
+  // Keep event ring interrupts disabled in ABL (XhciDxe polls the event ring).
   //
-  XhcSetRuntimeRegBit (Xhc, XHC_IMAN_OFFSET, XHC_IMAN_IE);
 }
 
 /**

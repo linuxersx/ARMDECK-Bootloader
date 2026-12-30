@@ -9,6 +9,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 #include "UsbBus.h"
 
+
 /**
   Return the endpoint descriptor in this interface.
 
@@ -1070,6 +1071,9 @@ UsbRootHubEnumeration (
   USB_DEVICE              *Child;
 
   RootHub = (USB_INTERFACE *) Context;
+  /* Single enumeration pass in ABL; never let a periodic hub timer starve
+   * the fastboot command loop. */
+  gBS->SetTimer (Event, TimerCancel, 0);
 
   for (Index = 0; Index < RootHub->NumOfPort; Index++) {
     Child = UsbFindChild (RootHub, Index);

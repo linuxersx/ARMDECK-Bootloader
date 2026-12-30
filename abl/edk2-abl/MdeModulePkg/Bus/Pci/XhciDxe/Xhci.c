@@ -8,6 +8,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 #include "Xhci.h"
 
+
 //
 // Two arrays used to translate the XHCI port state (change)
 // to the UEFI protocol's port state (change).
@@ -1986,6 +1987,7 @@ XhcDriverBindingStart (
     return EFI_OUT_OF_RESOURCES;
   }
 
+
   //
   // Enable 64-bit DMA support in the PCI layer if this controller
   // supports it.
@@ -2009,13 +2011,13 @@ XhcDriverBindingStart (
   XhcSetBiosOwnership (Xhc);
 
   XhcResetHC (Xhc, XHC_RESET_TIMEOUT);
-  ASSERT (XhcIsHalt (Xhc));
+  if (!XhcIsHalt (Xhc)) { return EFI_DEVICE_ERROR; }
 
   //
   // After Chip Hardware Reset wait until the Controller Not Ready (CNR) flag
   // in the USBSTS is '0' before writing any xHC Operational or Runtime registers.
   //
-  ASSERT (!(XHC_REG_BIT_IS_SET (Xhc, XHC_USBSTS_OFFSET, XHC_USBSTS_CNR)));
+  if (XHC_REG_BIT_IS_SET (Xhc, XHC_USBSTS_OFFSET, XHC_USBSTS_CNR)) { return EFI_DEVICE_ERROR; }
 
   //
   // Initialize the schedule

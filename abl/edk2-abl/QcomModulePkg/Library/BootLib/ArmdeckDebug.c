@@ -30,6 +30,7 @@
 #include <Library/ArmdeckGamepad.h>
 #include <Library/ArmdeckInfo.h>
 #include <Library/ArmdeckModel.h>
+#include <Library/ArmdeckPcie.h>
 #include <Library/ArmdeckLog.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Protocol/BlockIo.h>
@@ -1490,6 +1491,148 @@ DbgCmdHelp (
   );
 
 STATIC BOOLEAN
+DbgCmdPcie (
+  IN OUT CONST CHAR8  **Cursor,
+  IN ARMDECK_DEBUG_OUT  Out
+  )
+{
+  CONST CHAR8 *Sub = *Cursor;
+  ARMDECK_PCIE_INFO Info;
+  BOOLEAN DoInit = FALSE;
+  while ((Sub != NULL) && (*Sub == ' ')) Sub++;
+  if ((Sub == NULL) || (*Sub == '\0') || (AsciiStrnCmp (Sub, "status", 6) == 0)) {
+    ArmdeckPcieGetInfo (&Info);
+    DbgOut (Out, "pcie stage=%u chip=%x link=0x%x ltssm=%u phy=0x%x",
+            Info.Stage, Info.Chip, Info.LinkStatus, Info.Ltssm, Info.PhyRaw);
+    DbgOut (Out, "root=%04x:%04x dev=%04x:%04x class=0x%06x",
+            Info.RootVid, Info.RootDid, Info.DevVid, Info.DevDid,
+            Info.DevClass >> 8);
+    return TRUE;
+  }
+  if (AsciiStrnCmp (Sub, "init", 4) == 0) {
+    ArmdeckPcieSetMaxStep (0);
+    DoInit = TRUE;
+  }
+  if (AsciiStrnCmp (Sub, "spmi", 4) == 0) {
+    UINT32 Ver = ArmdeckPcieSpmiVersion ();
+    CONST CHAR8 *P = Sub + 4;
+    DbgOut (Out, "spmi_ver=0x%08x features0=0x%08x features1=0x%08x",
+            Ver, MmioRead32 (0x0C400004UL), MmioRead32 (0x0C400008UL));
+    while (*P == ' ') P++;
+    if (AsciiStrnCmp (P, "rd", 2) == 0 || AsciiStrnCmp (P, "wr", 2) == 0) {
+      BOOLEAN IsWr = (P[0] == 'w');
+      UINT32 Sid = 0, Addr = 0, Val = 0;
+      UINT8 Rv = 0;
+      P += 2;
+      while (*P == ' ') P++;
+      while (*P >= '0' && *P <= '9') Sid = Sid * 10 + (UINT32)(*P++ - '0');
+      while (*P == ' ') P++;
+      if ((P[0] == '0') && ((P[1] == 'x') || (P[1] == 'X'))) P += 2;
+      while ((*P >= '0' && *P <= '9') || (*P >= 'a' && *P <= 'f') || (*P >= 'A' && *P <= 'F')) {
+        UINT32 C = (UINT32)*P++;
+        UINT32 D = (C >= '0' && C <= '9') ? (C - '0') : ((C | 0x20) - 'a' + 10);
+        Addr = (Addr << 4) | D;
+      }
+      if (IsWr) {
+        while (*P == ' ') P++;
+        if ((P[0] == '0') && ((P[1] == 'x') || (P[1] == 'X'))) P += 2;
+        while ((*P >= '0' && *P <= '9') || (*P >= 'a' && *P <= 'f') || (*P >= 'A' && *P <= 'F')) {
+          UINT32 C = (UINT32)*P++;
+          UINT32 D = (C >= '0' && C <= '9') ? (C - '0') : ((C | 0x20) - 'a' + 10);
+          Val = (Val << 4) | D;
+        }
+        DbgOut (Out, "spmi wr sid=%u addr=0x%x val=0x%x -> %a", Sid, Addr, Val,
+                ArmdeckPcieSpmiWrite ((UINT8)Sid, (UINT16)Addr, (UINT8)Val) ? "ok" : "fail");
+      } else {
+        BOOLEAN Ok = ArmdeckPcieSpmiRead ((UINT8)Sid, (UINT16)Addr, &Rv);
+        DbgOut (Out, "spmi rd sid=%u addr=0x%x -> %a 0x%02x", Sid, Addr,
+                Ok ? "ok" : "fail", Rv);
+      }
+    }
+    return TRUE;
+  }
+  if (AsciiStrnCmp (Sub, "cmd", 3) == 0) {
+    CONST CHAR8 *P = Sub + 3;
+    CHAR8 Name[12];
+    UINTN n = 0;
+    while (*P == ' ') P++;
+    while ((*P != '\0') && (*P != ' ') && (n < sizeof (Name) - 1)) Name[n++] = *P++;
+    Name[n] = '\0';
+    DbgOut (Out, "cmd_db %a -> 0x%08x", Name, ArmdeckPcieCmdDbAddr (Name));
+    return TRUE;
+  }
+  if (AsciiStrnCmp (Sub, "xbar", 4) == 0) {
+    UINT32 Cap = ArmdeckPcieRenesasSetupXhci (0x40400000UL, 0x40400000UL, 0x10000UL);
+    DbgOut (Out, "renesas bar cap=0x%x cmd=0x%x bar0=0x%x", Cap,
+            MmioRead32 (0x40100004UL) & 0xFFFF, MmioRead32 (0x40100010UL));
+    return TRUE;
+  }
+  if (AsciiStrnCmp (Sub, "usb", 3) == 0) {
+    BOOLEAN Ok = ArmdeckPcieUsbStart ();
+    ARMDECK_USB_INFO U;
+    ArmdeckPcieUsbGetInfo (&U);
+    DbgOut (Out, "usb start=%a cap=0x%x xhci=0x%x bus=0x%x devs=%u",
+            Ok ? "ok" : "fail", U.CapLen, U.XhciStatus, U.BusStatus, U.Devices);
+    DbgOut (Out, "ayaneo=%04x:%04x if=%u ep=0x%02x max=%u",
+            U.AyaneoVid, U.AyaneoPid, U.Interface, U.IntEp, U.IntMax);
+    return TRUE;
+  }
+  if (AsciiStrnCmp (Sub, "fw", 2) == 0) {
+    BOOLEAN Ok = ArmdeckPcieRenesasLoadFw ();
+    DbgOut (Out, "renesas fw -> %a dev=0x%08x", Ok ? "ok" : "fail",
+            ArmdeckPcieRenesasStatus ());
+    return TRUE;
+  }
+  if (AsciiStrnCmp (Sub, "rpmh", 4) == 0) {
+    BOOLEAN Ok = ArmdeckPcieRpmhL3c ();
+    DbgOut (Out, "rpmh l3c enable -> %a", Ok ? "ok" : "fail");
+    return TRUE;
+  }
+  if (AsciiStrnCmp (Sub, "step", 4) == 0) {
+    CONST CHAR8 *P = Sub + 4;
+    UINT32 N = 0;
+    while (*P == ' ') P++;
+    while (*P >= '0' && *P <= '9') { N = N * 10 + (*P - '0'); P++; }
+    ArmdeckPcieSetMaxStep (N);
+    DoInit = TRUE;
+  }
+  if (DoInit) {
+    (VOID)ArmdeckPcieInit ();
+    ArmdeckPcieGetInfo (&Info);
+    DbgOut (Out, "pcie stage=%u chip=%x link=0x%x ltssm=%u phy=0x%x",
+            Info.Stage, Info.Chip, Info.LinkStatus, Info.Ltssm, Info.PhyRaw);
+    DbgOut (Out, "root=%04x:%04x dev=%04x:%04x class=0x%06x",
+            Info.RootVid, Info.RootDid, Info.DevVid, Info.DevDid,
+            Info.DevClass >> 8);
+    return TRUE;
+  }
+  DbgOut (Out, "usage: pcie [status|init]");
+  return TRUE;
+}
+
+STATIC BOOLEAN
+DbgCmdHwid (
+  IN OUT CONST CHAR8  **Cursor,
+  IN ARMDECK_DEBUG_OUT  Out
+  )
+{
+  CHAR8 Hw[32] = { 0 };
+  CHAR8 Serial[64] = { 0 };
+  BoardHwPlatformName (Hw, sizeof (Hw));
+  (VOID)BoardSerialNum (Serial, sizeof (Serial));
+  DbgOut (Out, "chip=%x hw=%a", BoardPlatformRawChipId (), Hw);
+  DbgOut (Out, "platform=%u version=0x%x subtype=0x%x",
+          (UINT32)BoardPlatformType (), BoardPlatformVersion (),
+          BoardPlatformSubType ());
+  DbgOut (Out, "oemvar=0x%x target=0x%x",
+          BoardOEMVariantId (), BoardTargetId ());
+  DbgOut (Out, "package=0x%x fusion=%u",
+          BoardPlatformPackageId (), BoardPlatformFusion () ? 1U : 0U);
+  DbgOut (Out, "serial=%a", Serial);
+  return TRUE;
+}
+
+STATIC BOOLEAN
 DbgCmdModel (
   IN OUT CONST CHAR8  **Cursor,
   IN ARMDECK_DEBUG_OUT  Out
@@ -1513,8 +1656,71 @@ DbgCmdModel (
       Buf[0] = '\0';
       ArmdeckModelGetSelected (Buf, sizeof (Buf));
       DbgOut (Out, "selected=%a", Buf[0] ? Buf : "(none)");
+    } else if (AsciiStrCmp (Sub, "set") == 0) {
+      CONST CHAR8 *P = *Cursor;
+      UINTN n = 0;
+      while ((P != NULL) && (*P == ' ')) P++;
+      while ((P != NULL) && (*P != '\0') && (n < sizeof (Buf) - 1)) {
+        Buf[n++] = *P++;
+      }
+      while ((n > 0) && (Buf[n - 1] == ' ')) n--;
+      Buf[n] = '\0';
+      if (n != 0) {
+        ArmdeckModelSetSelected (Buf);
+        ArmdeckGamepadReload ();
+        DbgOut (Out, "saved=%a", Buf);
+      }
     }
   }
+  return TRUE;
+}
+
+STATIC BOOLEAN
+DbgCmdGpWatch (
+  IN OUT CONST CHAR8  **Cursor,
+  IN ARMDECK_DEBUG_OUT  Out
+  )
+{
+  CONST CHAR8 *P = *Cursor;
+  UINT32 Ticks = 300, i;
+  ARMDECK_GP_SNAPSHOT Snap;
+  UINT16 PrevKeys;
+  UINT32 Edges;
+
+  while ((P != NULL) && (*P == ' ')) P++;
+  if ((P != NULL) && (*P >= '0') && (*P <= '9')) {
+    Ticks = 0;
+    while ((*P >= '0') && (*P <= '9')) {
+      Ticks = Ticks * 10 + (UINT32)(*P - '0');
+      P++;
+    }
+  }
+  if (Ticks == 0) Ticks = 300;
+  if (Ticks > 1000) Ticks = 1000;
+
+  ArmdeckGamepadInit ();
+  ArmdeckGamepadSnapshot (&Snap);
+  DbgOut (Out, "gpwatch stage=%u fam=%u ready=%u ticks=%u",
+          Snap.Stage, Snap.Family, Snap.Ready, Ticks);
+  PrevKeys = Snap.Keys;
+  for (i = 0; i < Ticks; i++) {
+    ArmdeckGamepadService ();
+    Edges = ArmdeckGamepadPoll ();
+    ArmdeckGamepadSnapshot (&Snap);
+    if ((Edges != 0) || (Snap.Keys != PrevKeys)) {
+      DbgOut (Out, "t=%u keys=%04x edge=%08x fr=%u",
+              i, (UINT32)Snap.Keys, Edges, Snap.FramesOk);
+      DbgOut (Out, "trig=%u,%u ax=%d,%d,%d,%d",
+              Snap.TrigL, Snap.TrigR,
+              (INT32)Snap.Axes[0], (INT32)Snap.Axes[1],
+              (INT32)Snap.Axes[2], (INT32)Snap.Axes[3]);
+      PrevKeys = Snap.Keys;
+    }
+    gBS->Stall (10000);
+  }
+  ArmdeckGamepadSnapshot (&Snap);
+  DbgOut (Out, "gpwatch end keys=%04x fr=%u rx=%u",
+          (UINT32)Snap.Keys, Snap.FramesOk, Snap.RxBytes);
   return TRUE;
 }
 
@@ -1534,9 +1740,12 @@ STATIC CONST DBG_CMD mDebugCmds[] = {
   { "efi",    "efi list|get|set|del ...", DbgCmdEfi },
   { "log",    "log [lines] [filter]  boot debug ring", DbgCmdLog },
   { "gp",     "gp [field ...]  gamepad snapshot", DbgCmdGp },
+  { "gpwatch","gpwatch [ticks]  poll gamepad and log key changes", DbgCmdGpWatch },
   { "partfdt","partfdt [part]  scan internal FDT models", DbgCmdPartFdt },
   { "partstr","partstr <part> [needle]  scan ASCII strings", DbgCmdPartStr },
   { "model",  "model [get|clear|ensure]", DbgCmdModel },
+  { "hwid",   "hwid  hardware platform identifiers", DbgCmdHwid },
+  { "pcie",   "pcie [status|init]  PCIe1 Renesas probe", DbgCmdPcie },
 };
 
 STATIC BOOLEAN

@@ -89,10 +89,10 @@
   AvbLib|QcomModulePkg/Library/avb/AvbLib.inf
   AesLib|QcomModulePkg/Library/aes/AesLib.inf
   Lz4Lib|QcomModulePkg/Library/lz4/lib/Lz4Lib.inf
-!if $(ARMDECK_EMBED_USB_DXE)
-  NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
   XhciLib|MdeModulePkg/Bus/Pci/XhciDxe/XhciLib.inf
   UsbBusLib|MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusLib.inf
+!if $(ARMDECK_EMBED_USB_DXE)
+  NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
   UsbMassStorageLib|MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageLib.inf
   NonDiscoverablePciDeviceLib|MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceLib.inf
 !endif

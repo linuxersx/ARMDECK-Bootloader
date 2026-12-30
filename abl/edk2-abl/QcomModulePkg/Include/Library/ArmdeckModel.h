@@ -42,4 +42,7 @@ ArmdeckModelDetectInternal (OUT CHAR8 *Out, IN UINTN Size);
 VOID
 ArmdeckModelClearSelected (VOID);
 
+VOID
+ArmdeckModelSetSelected (IN CONST CHAR8 *Model);
+
 #endif /* __ARMDECK_MODEL_H__ */

@@ -146,6 +146,9 @@
 	ArmdeckCmdline.c
 	ArmdeckDisplay.c
 	ArmdeckGamepad.c
+	ArmdeckPcie.c
+	ArmdeckRenesasFw.c
+	ArmdeckPcieXhci.c
 	ArmdeckDebug.c
 
 [Packages]

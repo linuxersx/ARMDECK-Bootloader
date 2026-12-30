@@ -277,7 +277,9 @@ XhcReadExtCapReg (
   UINT32                  Data;
   EFI_STATUS              Status;
 
-  ASSERT (Xhc->ExtCapRegBase != 0);
+  if (Xhc->ExtCapRegBase == 0) {
+    return 0xFFFFFFFF;
+  }
 
   Status = Xhc->PciIo->Mem.Read (
                              Xhc->PciIo,
@@ -528,10 +530,16 @@ XhcGetCapabilityAddr (
   ExtCapOffset = 0;
 
   do {
+    if (ExtCapOffset >= 0x10000) {
+      return 0xFFFFFFFF;
+    }
     //
     // Check if the extended capability register's capability id is USB Legacy Support.
     //
     Data = XhcReadExtCapReg (Xhc, ExtCapOffset);
+    if (Data == 0xFFFFFFFF) {
+      return 0xFFFFFFFF;
+    }
     if ((Data & 0xFF) == CapId) {
       return ExtCapOffset;
     }

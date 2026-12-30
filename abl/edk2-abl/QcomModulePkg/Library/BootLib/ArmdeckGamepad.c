@@ -22,13 +22,13 @@
 #include <Protocol/EFIHSUart.h>
 #include <Library/ArmdeckGamepad.h>
 #include <Library/ArmdeckModel.h>
-#include <Library/ArmdeckModel.h>
+#include <Library/ArmdeckPcie.h>
 
 extern UINT32 ArmdeckBoardChipId (VOID);
 
 #define GP_CHIP_SM8750       0x26Au
 #define GP_CHIP_SM8550       0x207u
-#define GP_CHIP_SM8550B      0x25Bu
+#define GP_CHIP_SM8550B      0x259u
 #define GP_CHIP_SM8650       0x22Du
 #define GP_CHIP_SM8750B      0x2C2u
 
@@ -46,6 +46,10 @@ extern UINT32 ArmdeckBoardChipId (VOID);
 #define GP_STAGE_USB_HID     21U
 #define GP_STAGE_SPI_MCU     22U
 #define GP_STAGE_SOC_MISMATCH 23U
+#define GP_STAGE_USB_PCIE_FAIL 24U
+#define GP_STAGE_USB_START_FAIL 25U
+#define GP_STAGE_USB_NO_DEV 26U
+#define GP_STAGE_USB_READY 27U
 
 typedef enum {
   GP_FAM_NONE = 0,
@@ -72,6 +76,28 @@ typedef enum {
 #define GP8550_PIN_UART_RX   75U
 #define GP8550_UART_FUNC     2U
 #define GP8550_GCC_RCG       (GP_GCC_BASE + 0x001E898UL)
+
+/* SM8750 KONKR Pocket FIT Elite SPI MCU gamepad. */
+#define GP_SPI_BASE          0x00A84000UL
+#define GP_SPI_QUP_BASE      0x00AC0000UL
+#define GP_SPI_GCC_RCG       (GP_GCC_BASE + 0x00018150UL)
+#define GP_SPI_GCC_VOTE      (GP_GCC_BASE + 0x00052008UL)
+#define GP_SPI_GCC_MASK      0x00BC0000U
+#define GP_SPI_PIN_POWER     125U
+#define GP_SPI_PIN_EN        92U
+#define GP_SPI_PIN_IRQ       47U
+#define GP_STAGE_SPI_READY   30U
+
+#define GP_SPI_CPHA          0x224U
+#define GP_SPI_LOOPBACK      0x22cU
+#define GP_SPI_CPOL          0x230U
+#define GP_SPI_DEMUX_INV     0x24cU
+#define GP_SPI_DEMUX_SEL     0x250U
+#define GP_SPI_TRANS_CFG     0x25cU
+#define GP_SPI_WORD_LEN      0x268U
+#define GP_SPI_TX_LEN        0x26cU
+#define GP_SPI_RX_LEN        0x270U
+#define GP_SPI_SLAVE_EN      0x2bcU
 
 typedef struct {
   CONST CHAR8 *Model;
@@ -194,6 +220,7 @@ STATIC UINT8                      mGpFamily;
 STATIC UINT8                      mGpNintendo;
 STATIC CHAR8                      mGpModel[48];
 STATIC UINT8                      mGpRaw[64];
+STATIC BOOLEAN                    mGpSpiReady;
 STATIC UINTN                      mGpRawLen;
 STATIC BOOLEAN                    mGpBusy;
 STATIC UINT32                     mGpPendingEdges;
@@ -675,6 +702,337 @@ GpHsInit (
 }
 
 STATIC VOID
+GpSpiOutputLevel (
+  IN UINT32 Pin,
+  IN BOOLEAN High
+  )
+{
+  UINTN Ctl = GP_TLMM_BASE + (UINTN)Pin * GP_TLMM_STRIDE;
+  UINTN Io = Ctl + GP_TLMM_IO_OFF;
+  UINT32 V = MmioRead32 (Ctl);
+  V &= ~GP_TLMM_CTL_MUX_MASK;
+  MmioWrite32 (Ctl, V);
+  V = MmioRead32 (Io);
+  if (High) V |= GP_TLMM_IO_OUT; else V &= ~GP_TLMM_IO_OUT;
+  MmioWrite32 (Io, V);
+  V = MmioRead32 (Ctl) | GP_TLMM_CTL_OE;
+  MmioWrite32 (Ctl, V);
+}
+
+STATIC VOID
+GpSpiInitPins (
+  VOID
+  )
+{
+  UINTN i;
+  UINT32 V = (1U << 2) | (6U << 6); /* qup1_se1 on gpio36..39, drive 6, no pull */
+  for (i = 36; i <= 39; i++) {
+    MmioWrite32 (GP_TLMM_BASE + i * GP_TLMM_STRIDE, V);
+  }
+  /* gpio47: gpio function input pull-up */
+  V = MmioRead32 (GP_TLMM_BASE + GP_SPI_PIN_IRQ * GP_TLMM_STRIDE);
+  V &= ~GP_TLMM_CTL_MUX_MASK;
+  V &= ~GP_TLMM_CTL_OE;
+  V = (V & ~0x3U) | 3U;
+  MmioWrite32 (GP_TLMM_BASE + GP_SPI_PIN_IRQ * GP_TLMM_STRIDE, V);
+}
+
+STATIC VOID
+GpSpiClocks (
+  VOID
+  )
+{
+  UINTN Rcg = GP_SPI_GCC_RCG;
+  UINT32 Cmd, Vote;
+  MmioWrite32 (Rcg + 0x08, 384U);
+  MmioWrite32 (Rcg + 0x0C, (~(15625U - 384U)) & 0xFFFFU);
+  MmioWrite32 (Rcg + 0x10, (~15625U) & 0xFFFFU);
+  Cmd = MmioRead32 (Rcg);
+  MmioWrite32 (Rcg, Cmd | BIT1);
+  (VOID)GpWaitBits (Rcg, BIT31, 0, 5000);
+  MmioWrite32 (Rcg + 0x04, (6U << 8) | (2U << 12) | 1U);
+  Cmd = MmioRead32 (Rcg);
+  MmioWrite32 (Rcg, Cmd | BIT0);
+  (VOID)GpWaitBits (Rcg, BIT0, 0, 5000);
+  Cmd = MmioRead32 (Rcg);
+  MmioWrite32 (Rcg, Cmd & ~BIT1);
+  Vote = MmioRead32 (GP_SPI_GCC_VOTE);
+  Vote |= GP_SPI_GCC_MASK;
+  MmioWrite32 (GP_SPI_GCC_VOTE, Vote);
+  gBS->Stall (100);
+}
+
+STATIC BOOLEAN
+GpSpiInit (
+  VOID
+  )
+{
+  UINTN Base = GP_SPI_BASE;
+  UINT32 Ver, Val, Depth, Width;
+  if (((MmioRead32 (Base + GP_REG_GENI_FW_REVISION) >> 8) & 0xFFU) != 1U) {
+    return FALSE;
+  }
+  MmioWrite32 (Base + GP_REG_GENI_M_CMD_CTRL, BIT1 | BIT2);
+  MmioWrite32 (Base + GP_REG_GENI_S_CMD_CTRL, BIT1 | BIT2);
+  gBS->Stall (100);
+  MmioWrite32 (Base + GP_REG_GENI_GSI_EVENT_EN, 0);
+  MmioWrite32 (Base + GP_REG_GENI_M_IRQ_CLEAR, 0xFFFFFFFFU);
+  MmioWrite32 (Base + GP_REG_GENI_S_IRQ_CLEAR, 0xFFFFFFFFU);
+  MmioWrite32 (Base + GP_REG_GENI_DMA_TX_IRQ_CLR, 0xFFFFFFFFU);
+  MmioWrite32 (Base + GP_REG_GENI_DMA_RX_IRQ_CLR, 0xFFFFFFFFU);
+  MmioWrite32 (Base + GP_REG_GENI_IRQ_EN, 0);
+  Val = MmioRead32 (Base + GP_REG_GENI_CGC_CTRL) | 0x7FU;
+  MmioWrite32 (Base + GP_REG_GENI_CGC_CTRL, Val);
+  Val = MmioRead32 (Base + GP_REG_GENI_DMA_GENERAL_CFG) | 0x0FU;
+  MmioWrite32 (Base + GP_REG_GENI_DMA_GENERAL_CFG, Val);
+  MmioWrite32 (Base + GP_REG_GENI_OUTPUT_CTRL, 0x7FU);
+  MmioWrite32 (Base + GP_REG_GENI_FORCE_DEFAULT, BIT0);
+  Val = MmioRead32 (Base + GP_REG_GENI_DMA_MODE_EN) & ~BIT0;
+  MmioWrite32 (Base + GP_REG_GENI_DMA_MODE_EN, Val);
+  MmioWrite32 (Base + GP_REG_GENI_GSI_EVENT_EN, 0);
+  Val = MmioRead32 (Base + GP_REG_GENI_HW_PARAM_0);
+  Depth = (Val >> 16) & 0xFFU; if (Depth < 4) Depth = 16;
+  Width = (Val >> 24) & 0x3FU; if (Width < 16) Width = 32;
+  /* packing for 16-bit msb-first, two words per 32-bit FIFO word */
+  MmioWrite32 (Base + GP_REG_GENI_TX_PACK_CFG0, 0x0003F9FEU);
+  MmioWrite32 (Base + GP_REG_GENI_TX_PACK_CFG1, 0x000BFFFEU);
+  MmioWrite32 (Base + GP_REG_GENI_RX_PACK_CFG0, 0x0003F9FEU);
+  MmioWrite32 (Base + GP_REG_GENI_RX_PACK_CFG1, 0x000BFFFEU);
+  MmioWrite32 (Base + GP_REG_GENI_BYTE_GRAN, 16U / 16U);
+  MmioWrite32 (Base + GP_REG_GENI_RX_WATERMARK, Depth - 3U);
+  MmioWrite32 (Base + GP_REG_GENI_RX_RFR_WATERMARK, Depth - 2U);
+  MmioWrite32 (Base + GP_REG_GENI_M_IRQ_EN, 0);
+  MmioWrite32 (Base + GP_REG_GENI_S_IRQ_EN, 0);
+  MmioWrite32 (Base + GP_REG_GENI_SER_M_CLK_CFG, 0x21U);
+  MmioWrite32 (Base + GP_REG_GENI_CLK_SEL, 0);
+  MmioWrite32 (Base + GP_SPI_WORD_LEN, 12U); /* 16 bits - 4 */
+  MmioWrite32 (Base + GP_SPI_CPHA, 1U);
+  MmioWrite32 (Base + GP_SPI_CPOL, BIT2);
+  MmioWrite32 (Base + GP_SPI_LOOPBACK, 0);
+  MmioWrite32 (Base + GP_SPI_DEMUX_SEL, 0);
+  MmioWrite32 (Base + GP_SPI_DEMUX_INV, 0);
+  Val = MmioRead32 (Base + GP_SPI_TRANS_CFG) & ~BIT1;
+  MmioWrite32 (Base + GP_SPI_TRANS_CFG, Val);
+  MmioWrite32 (Base + GP_SPI_SLAVE_EN, 0);
+  (VOID)GpWaitBits (Base + GP_REG_GENI_STATUS, 0xFFFFFFFFU, 0, 2000);
+  return TRUE;
+}
+
+STATIC BOOLEAN
+GpSpiWord (
+  IN  UINT16  Tx,
+  OUT UINT16 *Rx
+  )
+{
+  UINTN Base = GP_SPI_BASE;
+  UINT32 Word = Tx;
+  if (!GpWaitBits (Base + GP_REG_GENI_STATUS, 1U, 0, 20000) ||
+      !GpWaitBits (Base + GP_REG_GENI_TX_FIFO_STATUS, 0xFFFFFFFFU, 0, 20000)) {
+    MmioWrite32 (Base + GP_REG_GENI_M_CMD_CTRL, BIT1 | BIT2);
+    gBS->Stall (50);
+  }
+  MmioWrite32 (Base + GP_REG_GENI_M_IRQ_CLEAR, 0xFFFFFFFFU);
+  MmioWrite32 (Base + GP_SPI_TX_LEN, 1U);
+  MmioWrite32 (Base + GP_SPI_RX_LEN, 1U);
+  MmioWrite32 (Base + GP_REG_GENI_M_CMD0, (7U << 27));
+  MmioWrite32 (Base + GP_REG_GENI_TX_FIFO, Word);
+  if (!GpWaitBits (Base + GP_REG_GENI_M_IRQ_STATUS, BIT0, BIT0, 30000)) {
+    MmioWrite32 (Base + GP_REG_GENI_M_CMD_CTRL, BIT1);
+    MmioWrite32 (Base + GP_REG_GENI_M_IRQ_CLEAR, 0xFFFFFFFFU);
+    return FALSE;
+  }
+  if (Rx != NULL) {
+    *Rx = (UINT16)(MmioRead32 (Base + GP_REG_GENI_RX_FIFO) & 0xFFFFU);
+  }
+  MmioWrite32 (Base + GP_REG_GENI_M_IRQ_CLEAR, 0xFFFFFFFFU);
+  gBS->Stall (20);
+  return TRUE;
+}
+
+STATIC CONST UINT16 mGpSpiAddrs[9] = {
+  0x8083, 0x8084, 0x8085, 0x8086, 0x8087, 0x8088, 0x8080, 0x8081, 0x8082
+};
+
+STATIC BOOLEAN
+GpSpiPoll (
+  VOID
+  )
+{
+  UINT16 Regs[9];
+  UINTN i;
+  if (!mGpSpiReady) return FALSE;
+  for (i = 0; i <= 9; i++) {
+    UINT16 Rx;
+    if (!GpSpiWord ((i < 9) ? mGpSpiAddrs[i] : 0, &Rx)) return FALSE;
+    if (i > 0) Regs[i - 1] = Rx;
+  }
+  (VOID)GpSpiWord (0x7f01, NULL);
+  if (Regs[6] != 0x4159 || Regs[7] != 0x414E || Regs[8] != 0x454F) return FALSE;
+  {
+    UINT16 Key = Regs[0];
+    UINT16 Mapped = 0;
+    if (Key & BIT4) Mapped |= BIT0; /* up */
+    if (Key & BIT5) Mapped |= BIT1; /* down */
+    if (Key & BIT6) Mapped |= BIT2; /* left */
+    if (Key & BIT7) Mapped |= BIT3; /* right */
+    if (Key & BIT1) Mapped |= BIT6; /* xbox B = east */
+    if (Key & BIT0) Mapped |= BIT7; /* xbox A = south */
+    mGpKeys = Mapped;
+    mGpTrigL = (UINT16)(Regs[5] & 0xFF);
+    mGpTrigR = (UINT16)(Regs[5] >> 8);
+    mGpAxes[0] = (INT16)Regs[1];
+    mGpAxes[1] = (INT16)~Regs[2];
+    mGpAxes[2] = (INT16)Regs[3];
+    mGpAxes[3] = (INT16)~Regs[4];
+    mGpFramesOk++;
+  }
+  return TRUE;
+}
+
+STATIC VOID
+GpInitSpiMcu (
+  IN UINT32 ChipId
+  )
+{
+  UINT16 Regs[3];
+  UINTN i;
+  mGpChipId = ChipId;
+  mGpFamily = GP_FAM_SPIMCU;
+  mGpNintendo = 0;
+  AsciiStrCpyS (mGpModel, sizeof (mGpModel), "KONKR Pocket FIT Elite");
+
+  GpSpiOutputLevel (GP_SPI_PIN_EN, FALSE);
+  GpSpiOutputLevel (GP_SPI_PIN_POWER, FALSE);
+  gBS->Stall (100 * 1000);
+  GpSpiOutputLevel (GP_SPI_PIN_POWER, TRUE);
+  gBS->Stall (3000);
+  GpSpiOutputLevel (GP_SPI_PIN_EN, TRUE);
+  gBS->Stall (50 * 1000);
+  GpSpiInitPins ();
+  gBS->Stall (600 * 1000);
+  GpSpiClocks ();
+  if (!GpSpiInit ()) {
+    mGpStage = 7;
+    return;
+  }
+  /* stock: optional header read, then 0x7000, 0x7f01 */
+  for (i = 0; i <= 3; i++) {
+    UINT16 Rx;
+    (VOID)GpSpiWord ((i < 3) ? (UINT16)(0x8080 + i) : 0, &Rx);
+    if (i > 0 && i <= 3) Regs[i - 1] = Rx;
+  }
+  (VOID)GpSpiWord (0x7000, NULL);
+  (VOID)GpSpiWord (0x7f01, NULL);
+  mGpSpiReady = TRUE;
+  mGpReady = TRUE;
+  mGpUseGeni = FALSE;
+  mGpStage = GP_STAGE_SPI_READY;
+  mGpKeys = 0; mGpPrevKeys = 0; mGpPendingEdges = 0;
+  mGpTrigL = 0; mGpTrigR = 0; ZeroMem (mGpAxes, sizeof (mGpAxes));
+}
+
+STATIC VOID
+GpUsbHidPoll (
+  VOID
+  )
+{
+  UINT8  Rep[64];
+  UINTN  Len = 16;
+  UINT16 Keys = 0;
+  UINT16 Btn;
+  UINT8  Hat;
+
+  ZeroMem (Rep, sizeof (Rep));
+  if (!ArmdeckPcieUsbPollReport (Rep, &Len, 20) || (Len < 14)) {
+    return;
+  }
+  mGpFramesOk++;
+  mGpRxTotal += (UINT32)Len;
+  mGpLastLen = (UINT32)Len;
+  mGpLastCmd = 0x02;
+  mGpLastSeq++;
+  if (Len > sizeof (mGpRaw)) Len = sizeof (mGpRaw);
+  CopyMem (mGpRaw, Rep, Len);
+  mGpRawLen = Len;
+
+  Hat = (UINT8)(Rep[8] & 0x0F);
+  switch (Hat) {
+    case 1: Keys |= BIT0; break;                 /* up */
+    case 2: Keys |= BIT0 | BIT3; break;          /* up-right */
+    case 3: Keys |= BIT3; break;                 /* right */
+    case 4: Keys |= BIT1 | BIT3; break;          /* down-right */
+    case 5: Keys |= BIT1; break;                 /* down */
+    case 6: Keys |= BIT1 | BIT2; break;          /* down-left */
+    case 7: Keys |= BIT2; break;                 /* left */
+    case 8: Keys |= BIT0 | BIT2; break;          /* up-left */
+    default: break;
+  }
+  Btn = (UINT16)((Rep[8] >> 4) & 0x0F);
+  Btn |= (UINT16)((UINT16)Rep[9] << 4);
+  Btn |= (UINT16)(((UINT16)Rep[10] & 0x07) << 12);
+  /* HID button 1 = physical down (A), button 2 = physical right (B). */
+  if (Btn & BIT0) Keys |= BIT7;
+  if (Btn & BIT1) Keys |= BIT6;
+  mGpKeys = Keys;
+
+  mGpTrigL = Rep[12];
+  mGpTrigR = Rep[13];
+  mGpAxes[0] = (INT16)(Rep[0] | ((UINT16)Rep[1] << 8));
+  mGpAxes[1] = (INT16)(Rep[2] | ((UINT16)Rep[3] << 8));
+  mGpAxes[2] = (INT16)(Rep[4] | ((UINT16)Rep[5] << 8));
+  mGpAxes[3] = (INT16)(Rep[6] | ((UINT16)Rep[7] << 8));
+}
+
+STATIC VOID
+GpInitUsbHid (
+  IN UINT32 ChipId
+  )
+{
+  ARMDECK_USB_INFO U;
+
+  mGpChipId = ChipId;
+  mGpFamily = GP_FAM_USBHID;
+  mGpNintendo = 0;
+  mGpUseGeni = FALSE;
+  mGpReady = FALSE;
+  mGpStage = GP_STAGE_USB_HID;
+
+  /* Strict model gate: only Pocket ACE has this PCIe1 Renesas USB path
+   * verified; other AYANEO models keep waiting until individually validated. */
+  if (AsciiStrCmp (mGpModel, "AYANEO Pocket ACE") != 0) {
+    return;
+  }
+  if (!ArmdeckPcieInit ()) {
+    mGpStage = GP_STAGE_USB_PCIE_FAIL;
+    return;
+  }
+  if (!ArmdeckPcieUsbStart ()) {
+    mGpStage = GP_STAGE_USB_START_FAIL;
+    return;
+  }
+  ArmdeckPcieUsbGetInfo (&U);
+  if ((U.AyaneoVid == 0) || (U.IntEp == 0)) {
+    mGpStage = GP_STAGE_USB_NO_DEV;
+    return;
+  }
+  mGpReady = TRUE;
+  mGpStage = GP_STAGE_USB_READY;
+  mGpKeys = 0;
+  mGpPrevKeys = 0;
+  mGpPendingEdges = 0;
+  mGpRxTotal = 0;
+  mGpRawLen = 0;
+  mGpFramesOk = 0;
+  mGpFramesBad = 0;
+  mGpLastSeq = 0;
+  mGpLastCmd = 0;
+  mGpLastLen = 0;
+  mGpTrigL = 0;
+  mGpTrigR = 0;
+  ZeroMem (mGpAxes, sizeof (mGpAxes));
+}
+
+STATIC VOID
 GpInit8550 (
   IN UINT32  ChipId
   )
@@ -706,8 +1064,7 @@ GpInit8550 (
   }
   AsciiStrCpyS (mGpModel, sizeof (mGpModel), Ent->Model);
   if (Ent->IsUsb) {
-    mGpFamily = GP_FAM_USBHID;
-    mGpStage = GP_STAGE_USB_HID;
+    GpInitUsbHid (ChipId);
     return;
   }
   /* 机型已从机型表精确匹配且 SoC 为 SM8550：只走该机型对应的 rsinput 路径。 */
@@ -798,6 +1155,9 @@ GpInit (
       mGpNintendo = 1;
     } else if (AsciiStrCmp (Det, "AYN Odin 3 Portal") == 0) {
       mGpNintendo = 0;
+    } else if (AsciiStrCmp (Det, "KONKR Pocket FIT Elite") == 0) {
+      GpInitSpiMcu (ChipId);
+      return;
     } else {
       mGpStage = GP_STAGE_NEED_MODEL;
       return;
@@ -981,7 +1341,11 @@ ArmdeckGamepadService (
     return;
   }
 
-  if (mGpUseGeni) {
+  if (mGpFamily == GP_FAM_USBHID) {
+    GpUsbHidPoll ();
+  } else if (mGpFamily == GP_FAM_SPIMCU) {
+    GpSpiPoll ();
+  } else if (mGpUseGeni) {
     GpGeniRxDrain ();
     GpProcessRx ();
   } else {
