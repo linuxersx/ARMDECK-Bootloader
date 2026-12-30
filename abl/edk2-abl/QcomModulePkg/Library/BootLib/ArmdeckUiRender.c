@@ -131,6 +131,46 @@ typedef struct {
 
 STATIC ARMDECK_UI_STATE mPage;
 
+/* 行绘制裁剪矩形（用于滚动容器底部只露出半截的选项框）。 */
+STATIC BOOLEAN mUiClipValid;
+STATIC INT32   mUiClipX0;
+STATIC INT32   mUiClipY0;
+STATIC INT32   mUiClipX1;
+STATIC INT32   mUiClipY1;
+
+STATIC VOID
+UiSetClip (INT32 X, INT32 Y, INT32 W, INT32 H)
+{
+  if ((W <= 0) || (H <= 0)) {
+    mUiClipValid = FALSE;
+    return;
+  }
+  mUiClipValid = TRUE;
+  mUiClipX0 = X;
+  mUiClipY0 = Y;
+  mUiClipX1 = X + W;
+  mUiClipY1 = Y + H;
+}
+
+STATIC VOID
+UiClearClip (VOID)
+{
+  mUiClipValid = FALSE;
+}
+
+BOOLEAN
+ArmdeckUiGetClipRect (INT32 *X0, INT32 *Y0, INT32 *X1, INT32 *Y1)
+{
+  if (!mUiClipValid) {
+    return FALSE;
+  }
+  if (X0 != NULL) *X0 = mUiClipX0;
+  if (Y0 != NULL) *Y0 = mUiClipY0;
+  if (X1 != NULL) *X1 = mUiClipX1;
+  if (Y1 != NULL) *Y1 = mUiClipY1;
+  return TRUE;
+}
+
 /* 行内下拉控件状态（主菜单「启动选项」）。 */
 STATIC BOOLEAN mDdEnabled;
 STATIC INT32   mDdRow = -1;
@@ -377,6 +417,15 @@ ArmdeckUiFillRect (INT32 X, INT32 Y, INT32 Width, INT32 Height, UINT32 Argb)
   }
   if ((X1 <= X0) || (Y1 <= Y0)) {
     return;
+  }
+  if (mUiClipValid) {
+    if (X0 < mUiClipX0) X0 = mUiClipX0;
+    if (Y0 < mUiClipY0) Y0 = mUiClipY0;
+    if (X1 > mUiClipX1) X1 = mUiClipX1;
+    if (Y1 > mUiClipY1) Y1 = mUiClipY1;
+    if ((X1 <= X0) || (Y1 <= Y0)) {
+      return;
+    }
   }
 
   Gop = ArmdeckGetGop ();
@@ -1791,6 +1840,33 @@ ArmdeckUiScrollBarFor (UINT32 FirstRow, UINT32 Shown, UINT32 Total, UINT32 Top)
   UiDrawScrollBarRange (FirstRow, Shown, Total, Top);
 }
 
+/* 列表绘制范围：满行之外再画一行，让底部空间不足时也能露出半截选项框。 */
+STATIC UINT32
+UiListDrawEnd (VOID)
+{
+  UINT32 End = mPage.Top + mPage.Visible;
+
+  if ((mPage.Visible != 0) && (End < mRowCount)) {
+    End++;
+  }
+  if (End > mRowCount) {
+    End = mRowCount;
+  }
+  return End;
+}
+
+/* 列表卡内部可见区域（不含圆角边框与上下内边距）。 */
+STATIC VOID
+UiListSetClip (VOID)
+{
+  INT32 X0 = (INT32)mPage.ListX + 2;
+  INT32 Y0 = (INT32)mPage.ListY + (INT32)mPage.ListPad;
+  INT32 X1 = (INT32)mPage.ListX + (INT32)mPage.ListW - 2;
+  INT32 Y1 = (INT32)mPage.ListY + (INT32)mPage.ListH - (INT32)mPage.ListPad;
+
+  UiSetClip (X0, Y0, X1 - X0, Y1 - Y0);
+}
+
 /* b415: 只更新一行缓存（不画），供 ESP/机型窗口重排后整窗重画。 */
 VOID
 ArmdeckUiSetRow (UINT32 Index, CONST CHAR8 *Label, UINT32 AccentArgb)
@@ -1834,16 +1910,15 @@ UiRedrawVisible (UINT32 Selection)
     return;
   }
 
+  UiListSetClip ();
   ArmdeckUiFillRect ((INT32)mPage.ListX + UI_ROW_PAD_X,
                      (INT32)mPage.RowTop - 3,
                      (INT32)mPage.ListW - 2 * UI_ROW_PAD_X,
-                     (INT32)(mPage.Pitch * mPage.Visible) + 6,
+                     (INT32)mPage.ListH,
                      ARMDECK_UI_PANEL);
+  UiClearClip ();
 
-  End = mPage.Top + mPage.Visible;
-  if (End > mRowCount) {
-    End = mRowCount;
-  }
+  End = UiListDrawEnd ();
   for (Index = mPage.Top; Index < End; Index++) {
     UiDrawListRow (Index, Index == Selection);
   }
@@ -2074,10 +2149,11 @@ UiDrawListRow (UINT32 Index, BOOLEAN Selected)
     return;
   }
   if ((mPage.Visible == 0) || (Index < mPage.Top) ||
-      (Index >= mPage.Top + mPage.Visible)) {
+      (Index >= UiListDrawEnd ())) {
     return;
   }
   Label = mRowLabel[Index];
+  UiListSetClip ();
 
   SlotTop = (INT32)(mPage.RowTop + (Index - mPage.Top) * mPage.Pitch);
   Top     = SlotTop + ((INT32)mPage.Pitch - (INT32)mPage.RowH) / 2;
@@ -2173,6 +2249,7 @@ UiDrawListRow (UINT32 Index, BOOLEAN Selected)
   if (Selected) {
     mSelected = Index;
   }
+  UiClearClip ();
 }
 
 STATIC VOID
@@ -3271,7 +3348,7 @@ ArmdeckUiMenuInlinePopupClose (
    * 不整页重绘，避免闪烁，也不会留下黑块。 */
   if (mPage.Valid && mPage.Active && (mPage.Visible != 0)) {
     UINT32 Sel = (mSelected != 0xFFFFFFFFu) ? mSelected : 0;
-    UINT32 End = mPage.Top + mPage.Visible;
+    UINT32 End = UiListDrawEnd ();
     UINT32 Index;
 
     ArmdeckUiFillRect ((INT32)mPage.ListX + 2, (INT32)mPage.ListY + 2,

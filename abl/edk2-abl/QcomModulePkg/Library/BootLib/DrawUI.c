@@ -813,9 +813,30 @@ ArmdeckUiDrawTextFont (CONST CHAR16 *Text, UINT32 X, UINT32 YTop,
   }
 
   if (!EFI_ERROR (Status)) {
-    Status = GraphicsOutputProtocol->Blt (
-        GraphicsOutputProtocol, Pixels, EfiBltBufferToVideo, 0, 0, X, YTop, W,
-        H, W * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+    UINT32 SrcX = 0, SrcY = 0, DstX = X, DstY = YTop, DstW = W, DstH = H;
+    INT32  Cx0, Cy0, Cx1, Cy1;
+    if (ArmdeckUiGetClipRect (&Cx0, &Cy0, &Cx1, &Cy1)) {
+      INT32 Lx = ((INT32)X > Cx0) ? (INT32)X : Cx0;
+      INT32 Ty = ((INT32)YTop > Cy0) ? (INT32)YTop : Cy0;
+      INT32 Rx = ((INT32)(X + W) < Cx1) ? (INT32)(X + W) : Cx1;
+      INT32 By = ((INT32)(YTop + H) < Cy1) ? (INT32)(YTop + H) : Cy1;
+      if ((Rx <= Lx) || (By <= Ty)) {
+        DstW = 0;
+        DstH = 0;
+      } else {
+        SrcX = (UINT32)(Lx - (INT32)X);
+        SrcY = (UINT32)(Ty - (INT32)YTop);
+        DstX = (UINT32)Lx;
+        DstY = (UINT32)Ty;
+        DstW = (UINT32)(Rx - Lx);
+        DstH = (UINT32)(By - Ty);
+      }
+    }
+    if ((DstW != 0) && (DstH != 0)) {
+      Status = GraphicsOutputProtocol->Blt (
+          GraphicsOutputProtocol, Pixels, EfiBltBufferToVideo, SrcX, SrcY,
+          DstX, DstY, DstW, DstH, W * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+    }
   }
 
   if (RowInfo != NULL) {

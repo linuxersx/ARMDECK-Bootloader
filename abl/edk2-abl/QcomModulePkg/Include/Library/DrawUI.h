@@ -306,6 +306,10 @@ EFI_STATUS
 ArmdeckUiDrawTextSized (CONST CHAR16 *Text, UINT32 X, UINT32 YTop,
                         UINT32 MaxWidth, UINT32 FgArgb, UINT32 FontHeight);
 
+/* 当前绘制裁剪矩形（半开区间 [X0,X1) × [Y0,Y1)）。未设置裁剪时返回 FALSE。 */
+BOOLEAN
+ArmdeckUiGetClipRect (INT32 *X0, INT32 *Y0, INT32 *X1, INT32 *Y1);
+
 EFI_GRAPHICS_OUTPUT_PROTOCOL *
 ArmdeckGetGop (VOID);
 
